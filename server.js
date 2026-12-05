@@ -180,5 +180,14 @@ app.post('/api/subscribe', async (req, res) => {
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
+// --- INICIO ---
 const PORT = process.env.PORT || 3000;
-initDB().then(() => { app.listen(PORT, () => console.log(`Servidor en puerto ${PORT}`)); });
+
+if (process.env.NODE_ENV !== 'production') {
+  initDB().then(() => {
+    app.listen(PORT, () => console.log(`Servidor en puerto ${PORT}`));
+  }).catch(console.error);
+}
+
+// Exportar para Vercel
+module.exports = app;
