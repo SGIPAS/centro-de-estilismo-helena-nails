@@ -1,24 +1,113 @@
-// Reemplazo en database.js
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS services (
-    id SERIAL PRIMARY KEY,
-    name TEXT NOT NULL,          -- Ej: "Manicure Acrílico", "Corte de Dama"
-    description TEXT,
-    price REAL NOT NULL,
-    duration_minutes INTEGER NOT NULL, -- Vital para el calendario
-    category TEXT                -- 'manicure' o 'estilismo'
-  )
-`);
+// database.js
+const { Pool } = require('pg');
 
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS appointments (
-    id SERIAL PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    service_id INTEGER NOT NULL REFERENCES services(id),
-    appointment_date DATE NOT NULL,
-    start_time TIME NOT NULL,
-    status TEXT DEFAULT 'pendiente', -- pendiente, confirmada, completada, cancelada
-    notes TEXT,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-  )
-`);
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 3,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 10000
+});
+
+pool.on('error', (err) => {
+  console.error('Error inesperado en el pool de PostgreSQL:', err);
+});
+
+const run = async (text, params) => {
+  const res = await pool.query(text, params);
+  return { lastID: res.rows[0]?.id, changes: res.rowCount };
+};
+
+const get = async (text, params) => {
+  const res = await pool.query(text, params);
+  return res.rows[0];
+};
+
+const all = async (text, params) => {
+  const res = await pool.query(text, params);
+  return res.rows;
+};
+
+async function initDB() {
+  try {
+    await pool.query('SELECT 1');
+    console.log('Conexión a Supabase exitosa.');
+  } catch (err) {
+    console.error('FALLO al conectar a Supabase:', err.message);
+    throw err;
+  }
+
+  // Tabla de usuarios (se mantiene igual)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      name TEXT UNIQUE,
+      role TEXT DEFAULT 'cliente',
+      phone TEXT,
+      subscription TEXT
+    )
+  `);
+
+  // Tabla de servicios (reemplaza a products)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS services (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      price REAL NOT NULL,
+      duration_minutes INTEGER NOT NULL DEFAULT 60,
+      category TEXT CHECK(category IN ('manicure', 'estilismo', 'otros'))
+    )
+  `);
+
+  // Tabla de citas (reemplaza a orders)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS appointments (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      service_id INTEGER NOT NULL REFERENCES services(id),
+      appointment_date DATE NOT NULL,
+      start_time TIME NOT NULL,
+      status TEXT DEFAULT 'pendiente' CHECK(status IN ('pendiente', 'confirmada', 'completada', 'cancelada')),
+      notes TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  // Tabla de suscripciones push (más limpia)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      endpoint TEXT UNIQUE NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL
+    )
+  `);
+
+  // Configuraciones (horario de atención, datos de pago, etc.)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY DEFAULT 1,
+      opening_hour TIME DEFAULT '08:00',
+      closing_hour TIME DEFAULT '18:00',
+      payment_info TEXT,
+      admin_password_hash TEXT,
+      CONSTRAINT only_one_row CHECK (id = 1)
+    )
+  `);
+
+  await pool.query(`
+    ALTER TABLE settings ADD COLUMN IF NOT EXISTS admin_password_hash TEXT
+  `);
+  await pool.query(`
+    ALTER TABLE settings ADD COLUMN IF NOT EXISTS opening_hour TIME DEFAULT '08:00'
+  `);
+  await pool.query(`
+    ALTER TABLE settings ADD COLUMN IF NOT EXISTS closing_hour TIME DEFAULT '18:00'
+  `);
+
+  console.log('Tablas verificadas/creadas correctamente para el Salón.');
+}
+
+module.exports = { pool, run, get, all, initDB };
