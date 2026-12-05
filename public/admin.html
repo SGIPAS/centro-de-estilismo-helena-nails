@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin - Helena Nails</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <h1>🔧 Panel Admin - Helena Nails</h1>
+    <button onclick="logout()">Salir</button>
+  </header>
+
+  <main>
+    <section id="admin-setup" class="hidden">
+      <h2>🔐 Configurar contraseña de administrador</h2>
+      <input type="password" id="setup-password" placeholder="Nueva contraseña">
+      <button onclick="setupAdmin()">Crear contraseña</button>
+    </section>
+
+    <section id="admin-login" class="hidden">
+      <h2>Acceso Admin</h2>
+      <input type="password" id="admin-password" placeholder="Contraseña">
+      <button onclick="adminLogin()">Entrar</button>
+    </section>
+
+    <section id="admin-content" class="hidden">
+      <h2>⚙️ Configuración del Salón</h2>
+      <form id="settings-form">
+        <label>Hora de Apertura:</label>
+        <input type="time" id="opening_hour" required>
+        <label>Hora de Cierre:</label>
+        <input type="time" id="closing_hour" required>
+        <button type="submit">Guardar Horario</button>
+      </form>
+
+      <h2>💅 Gestión de Servicios</h2>
+      <form id="service-form">
+        <input type="text" id="s-name" placeholder="Nombre (Ej: Manicure)" required>
+        <input type="number" id="s-price" placeholder="Precio" step="0.01" required>
+        <input type="number" id="s-duration" placeholder="Duración (min)" required>
+        <select id="s-category">
+          <option value="manicure">Manicure</option>
+          <option value="estilismo">Estilismo</option>
+        </select>
+        <button type="submit">Agregar Servicio</button>
+      </form>
+      <div id="services-admin"></div>
+
+      <h2>📅 Agenda de Citas</h2>
+      <div id="appointments-admin"></div>
+    </section>
+  </main>
+
+  <script src="/admin.js"></script>
+</body>
+</html>
