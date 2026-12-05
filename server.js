@@ -12,7 +12,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Configurar Web Push
 webpush.setVapidDetails(
-  'mailto:tu-correo@ejemplo.com', // Cambia esto por tu correo
+  'mailto:helenabellezaocp@gmail.com', // Cambia esto por tu correo
   process.env.VAPID_PUBLIC_KEY,
   process.env.VAPID_PRIVATE_KEY
 );
