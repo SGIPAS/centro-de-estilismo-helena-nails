@@ -1,3 +1,4 @@
+// public/app.js
 let currentUser = null;
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -95,18 +96,69 @@ async function loadMyAppointments() {
   }
 
   container.innerHTML = appts.map(a => `
-    <div class="order">
+    <div class="order" style="border-left: 4px solid ${a.payment_status === 'pagado' ? '#00b894' : '#fdcb6e'}">
       <div class="order-header">
         <strong>${a.service_name}</strong>
         <span class="status ${a.status}">${a.status}</span>
       </div>
       <p>📅 ${a.appointment_date.split('T')[0]} a las ⏰ ${a.start_time.substring(0, 5)}</p>
       <p>Precio: $${a.price.toFixed(2)}</p>
+      <p>Pago: <strong>${a.payment_status.toUpperCase()}</strong> (${a.payment_method === 'efectivo' ? 'Efectivo' : 'Pago Móvil'})</p>
+      
+      ${a.payment_status === 'pendiente' ? `
+        <div class="payment-section">
+          <h4>Opciones de Pago</h4>
+          ${a.payment_method === 'pago_movil' ? `
+            <p>Sube tu comprobante:</p>
+            <input type="file" id="capture-${a.id}" accept="image/*">
+            <button onclick="uploadPayment(${a.id})">Enviar Comprobante</button>
+          ` : `
+            <button onclick="notifyCash(${a.id})" style="background: #0984e3;">Avisar que pagaré en efectivo</button>
+          `}
+        </div>
+      ` : ''}
       <a href="/api/appointments/${a.id}/ics" target="_blank">
-        <button style="background: #0984e3; margin-top: 10px;">📅 Añadir a mi Calendario</button>
+        <button style="background: #6c5ce7; margin-top: 10px;">📅 Añadir a mi Calendario</button>
       </a>
     </div>
   `).join('');
+}
+
+// Lógica para subir imagen convertida a Base64 con validación de peso
+async function uploadPayment(id) {
+  const fileInput = document.getElementById(`capture-${id}`);
+  if (!fileInput.files.length) return alert('Selecciona una imagen');
+  
+  const file = fileInput.files[0];
+  
+  // Validar que no pese más de 2MB (2,000,000 bytes)
+  if (file.size > 2000000) {
+    return alert('La imagen es muy grande. Usa una menor a 2MB');
+  }
+
+  const reader = new FileReader();
+  reader.onload = async function(e) {
+    const base64String = e.target.result;
+    const res = await fetch(`/api/appointments/${id}/pay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64: base64String })
+    });
+    if (res.ok) {
+      alert('Comprobante enviado. El administrador lo verificará pronto.');
+      loadMyAppointments();
+    } else {
+      alert('Hubo un error al subir el comprobante.');
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+async function notifyCash(id) {
+  if (!confirm('¿Confirmas que pagarás en efectivo al llegar al salón?')) return;
+  await fetch(`/api/appointments/${id}/cash`, { method: 'POST' });
+  alert('Aviso enviado al salón. Por favor, no olvides tu efectivo.');
+  loadMyAppointments();
 }
 
 // --- Push Notifications ---
@@ -119,7 +171,7 @@ async function subscribeToPush() {
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array('TU_VAPID_PUBLIC_KEY_AQUI') // Pega tu clave pública real
+        applicationServerKey: urlBase64ToUint8Array('TU_VAPID_PUBLIC_KEY_AQUI') // ⚠️ PEGA TU CLAVE PÚBLICA AQUÍ
       });
     }
     await fetch('/api/subscribe', {
