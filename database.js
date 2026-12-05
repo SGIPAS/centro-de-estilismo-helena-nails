@@ -106,6 +106,10 @@ async function initDB() {
   await pool.query(`
     ALTER TABLE settings ADD COLUMN IF NOT EXISTS closing_hour TIME DEFAULT '18:00'
   `);
+    // Nuevas columnas para gestión de pagos
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'pendiente'`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'pago_movil'`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_proof TEXT`); // Guardará la imagen en Base64
 
   console.log('Tablas verificadas/creadas correctamente para el Salón.');
 }
