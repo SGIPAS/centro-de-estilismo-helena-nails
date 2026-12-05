@@ -171,7 +171,7 @@ async function subscribeToPush() {
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array('TU_VAPID_PUBLIC_KEY_AQUI') // ⚠️ PEGA TU CLAVE PÚBLICA AQUÍ
+        applicationServerKey: urlBase64ToUint8Array('BGjDIWk84B3XzI5MGUQl5N1-xd7pBBPWMZ3DBCur1zhWT2vgECwdnzxDbRBUpboIFmPw6fukYAJas7EP9Icpl5s') // ⚠️ PEGA TU CLAVE PÚBLICA AQUÍ
       });
     }
     await fetch('/api/subscribe', {
