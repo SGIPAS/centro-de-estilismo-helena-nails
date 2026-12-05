@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Helena Nails - Reservas</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <h1>💅 Helena Nails</h1>
+    <div id="login-area">
+      <input type="text" id="name-input" placeholder="Tu nombre">
+      <button onclick="login()">Entrar</button>
+    </div>
+    <div id="user-area" class="hidden">
+      <span id="welcome-text"></span>
+    </div>
+  </header>
+
+  <main>
+    <section id="services-container" class="products-grid"></section>
+    <section id="my-appointments" class="hidden">
+      <h2>Mis Citas</h2>
+      <div id="appointments-list"></div>
+    </section>
+  </main>
+
+  <!-- Modal para Reservar -->
+  <div id="booking-modal" class="modal hidden">
+    <div class="modal-content">
+      <h2>Reservar: <span id="modal-service-name"></span></h2>
+      <input type="hidden" id="modal-service-id">
+      <label>Fecha:</label>
+      <input type="date" id="booking-date">
+      <label>Hora:</label>
+      <input type="time" id="booking-time">
+      <label>Notas (opcional):</label>
+      <input type="text" id="booking-notes" placeholder="Ej: Uñas cortas">
+      <button onclick="confirmBooking()">Agendar Cita</button>
+      <button onclick="document.getElementById('booking-modal').classList.add('hidden')">Cancelar</button>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
