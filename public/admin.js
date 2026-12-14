@@ -1,11 +1,18 @@
 // public/admin.js
 document.addEventListener('DOMContentLoaded', async () => {
-  const res = await fetch('/api/admin/status');
-  const data = await res.json();
-  if (data.configured) {
-    document.getElementById('admin-login').classList.remove('hidden');
-  } else {
-    document.getElementById('admin-setup').classList.remove('hidden');
+  try {
+    const res = await fetch('/api/admin/status');
+    if (!res.ok) throw new Error('Error en el servidor');
+    
+    const data = await res.json();
+    if (data.configured) {
+      document.getElementById('admin-login').classList.remove('hidden');
+    } else {
+      document.getElementById('admin-setup').classList.remove('hidden');
+    }
+  } catch (error) {
+    alert('Error al conectar con la base de datos. Revisa que la URL de Supabase en Vercel esté correcta (sin corchetes).');
+    console.error(error);
   }
 });
 
@@ -34,16 +41,13 @@ async function adminLogin() {
   document.getElementById('admin-login').classList.add('hidden');
   document.getElementById('admin-content').classList.remove('hidden');
   
-  // Suscribir al admin a las notificaciones push (ID 0 = Admin)
   subscribeToPush(0);
-  
   loadAdminData();
 }
 
 function logout() { location.reload(); }
 
 async function loadAdminData() {
-  // Cargar Settings
   const sRes = await fetch('/api/settings');
   const settings = await sRes.json();
   document.getElementById('opening_hour').value = settings.opening_hour;
@@ -71,6 +75,10 @@ async function loadServicesAdmin() {
   const res = await fetch('/api/services');
   const services = await res.json();
   const container = document.getElementById('services-admin');
+  if(!Array.isArray(services)) {
+    container.innerHTML = '<p>Error al cargar servicios.</p>';
+    return;
+  }
   container.innerHTML = services.map(s => `
     <div class="product-row">
       <span>${s.name} - $${s.price} - ${s.duration_minutes}min</span>
@@ -107,12 +115,11 @@ async function loadAppointmentsAdmin() {
   const appts = await res.json();
   const container = document.getElementById('appointments-admin');
   
-  if (appts.length === 0) {
+  if (!Array.isArray(appts) || appts.length === 0) {
     container.innerHTML = '<p>No hay citas agendadas.</p>';
     return;
   }
 
-  // Ordenamos para que las citas con pago pendiente salgan primero visualmente
   container.innerHTML = appts.map(a => `
     <div class="order-admin" style="border-left: 4px solid ${a.payment_status === 'pagado' ? '#00b894' : '#ff6b6b'}">
       <p><strong>Cita #${a.id}</strong> - Cliente: ${a.client_name}</p>
@@ -167,7 +174,7 @@ async function chargeAll() {
   alert(data.message || 'Cobros enviados');
 }
 
-// --- Push Notifications para el Admin ---
+// --- Push Notifications ---
 async function subscribeToPush(userId) {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   try {
@@ -177,8 +184,7 @@ async function subscribeToPush(userId) {
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        // ⚠️ PEGA AQUI TU VAPID PUBLIC KEY
-        applicationServerKey: urlBase64ToUint8Array('BGjDIWk84B3XzI5MGUQl5N1-xd7pBBPWMZ3DBCur1zhWT2vgECwdnzxDbRBUpboIFmPw6fukYAJas7EP9Icpl5s') 
+        applicationServerKey: urlBase64ToUint8Array('TU_VAPID_PUBLIC_KEY_AQUI') 
       });
     }
     await fetch('/api/subscribe', {
