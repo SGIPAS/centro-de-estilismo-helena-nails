@@ -1,9 +1,9 @@
 {
   "name": "centro-de-estilismo-helena-nails",
   "version": "1.0.0",
-  "description": "PWA EM NAILS - Salón de Manicure y Estilismo",
-  "main": "server.js",
+  "description": "PWA Salón de Manicure y Estilismo EM NAILS",
   "type": "commonjs",
+  "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
