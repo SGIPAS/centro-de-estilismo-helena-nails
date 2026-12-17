@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel Admin — EM NAILS</title>
   <link rel="manifest" href="/manifest.json">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -49,7 +52,6 @@
     </section>
 
     <section id="admin-content" class="hidden">
-      <!-- Barra de notificaciones -->
       <div class="admin-topbar">
         <div>
           <strong style="color:var(--gold-light);">Notificaciones Push (Admin)</strong>
@@ -63,7 +65,6 @@
         </div>
       </div>
 
-      <!-- Navegación por pestañas -->
       <nav class="admin-tabs">
         <button class="tab-btn active" data-tab="citas" onclick="switchTab('citas')">📅 Citas y Resumen</button>
         <button class="tab-btn" data-tab="ingresos" onclick="switchTab('ingresos')">💵 Ingresos y Movimientos</button>
@@ -71,7 +72,6 @@
         <button class="tab-btn" data-tab="config" onclick="switchTab('config')">⚙️ Configuración</button>
       </nav>
 
-      <!-- TAB 1: CITAS Y RESUMEN -->
       <div id="tab-citas" class="tab-panel">
         <div class="filters-bar">
           <div class="filter-group">
@@ -107,13 +107,13 @@
               <option value="pendiente">Pendiente</option>
               <option value="en_revision">En revisión</option>
               <option value="efectivo_pendiente">Efectivo pendiente</option>
+              <option value="abonado">Abonado</option>
               <option value="pagado">Pagado</option>
             </select>
           </div>
           <button onclick="loadDashboard()">Aplicar filtros</button>
         </div>
 
-        <!-- KPIs -->
         <div class="kpi-grid">
           <div class="kpi-card">
             <span>Citas totales</span>
@@ -128,17 +128,17 @@
           <div class="kpi-card kpi-gold">
             <span>Recaudado confirmado</span>
             <strong id="kpi-recaudado">$0.00</strong>
-            <small>Pagos verificados como pagados</small>
+            <small>Incluye abonos y pagos totales</small>
           </div>
           <div class="kpi-card">
             <span>Por cobrar</span>
             <strong id="kpi-porcobrar">$0.00</strong>
-            <small>Pendientes de cobro/verificación</small>
+            <small>Saldo pendiente de clientas</small>
           </div>
           <div class="kpi-card">
             <span>Descuentos otorgados</span>
             <strong id="kpi-descuentos">$0.00</strong>
-            <small>Ajustes aplicados a clientas</small>
+            <small>Ajustes aplicados</small>
           </div>
         </div>
 
@@ -154,6 +154,8 @@
                 <th>Planteado</th>
                 <th>Descuento</th>
                 <th>Real</th>
+                <th>Abonado</th>
+                <th>Saldo</th>
                 <th>Acciones</th>
               </tr>
             </thead>
@@ -162,11 +164,10 @@
         </div>
       </div>
 
-      <!-- TAB 2: INGRESOS Y MOVIMIENTOS -->
       <div id="tab-ingresos" class="tab-panel hidden">
         <div class="fin-summary">
           <div>
-            <span>Recaudado confirmado (filtro actual)</span>
+            <span>Recaudado confirmado</span>
             <strong id="fin-recaudado">$0.00</strong>
           </div>
           <div>
@@ -191,6 +192,8 @@
                 <th>Planteado</th>
                 <th>Descuento</th>
                 <th>Cobrado real</th>
+                <th>Abonado</th>
+                <th>Saldo</th>
                 <th>Estado pago</th>
                 <th>Comprobante</th>
               </tr>
@@ -200,7 +203,6 @@
         </div>
       </div>
 
-      <!-- TAB 3: SERVICIOS -->
       <div id="tab-servicios" class="tab-panel hidden">
         <h2>💅 Gestión de Servicios</h2>
         <form id="service-form" class="inline-form">
@@ -217,7 +219,6 @@
         <div id="services-admin"></div>
       </div>
 
-      <!-- TAB 4: CONFIGURACIÓN -->
       <div id="tab-config" class="tab-panel hidden">
         <h2>⚙️ Configuración del Salón</h2>
         <form id="settings-form" class="inline-form">
@@ -231,17 +232,37 @@
     </section>
   </main>
 
-  <!-- Modal de edición financiera -->
   <div id="finance-modal" class="modal hidden">
     <div class="modal-content">
       <h2>Ajustar cobro — Cita <span id="fin-modal-id"></span></h2>
       <input type="hidden" id="fin-id">
+
+      <div id="fin-proof-container" class="hidden" style="margin-bottom:.5rem;">
+        <button type="button" class="btn-ghost" onclick="viewProofCurrent()">Ver comprobante</button>
+        <img id="fin-proof-img" alt="Comprobante" style="display:block; max-width:100%; margin-top:.5rem; border:1px solid var(--gold-line); border-radius:6px;">
+      </div>
+
       <label>Monto planteado</label>
       <input type="number" id="fin-expected" step="0.01">
+
       <label>Descuento</label>
       <input type="number" id="fin-discount" step="0.01" value="0">
-      <label>Cobrado real (si difiere del cálculo)</label>
-      <input type="number" id="fin-actual" step="0.01" placeholder="Opcional: se calcula automático">
+
+      <label>Cobrado real / total acordado</label>
+      <input type="number" id="fin-actual" step="0.01">
+
+      <label>Abonado acumulado</label>
+      <input type="number" id="fin-paid" readonly>
+
+      <label>Saldo pendiente</label>
+      <input type="number" id="fin-balance" readonly>
+
+      <label>Nuevo abono / pago recibido</label>
+      <input type="number" id="fin-abono" step="0.01" placeholder="Monto que confirmas del banco">
+
+      <label>Referencia bancaria</label>
+      <input type="text" id="fin-reference" placeholder="Últimos dígitos / referencia">
+
       <label>Método de pago</label>
       <select id="fin-method">
         <option value="pago_movil">Pago Móvil</option>
@@ -249,16 +270,21 @@
         <option value="transferencia">Transferencia</option>
         <option value="punto">Punto de venta</option>
       </select>
+
       <label>Estado de pago</label>
       <select id="fin-payment-status">
         <option value="pendiente">Pendiente</option>
         <option value="en_revision">En revisión</option>
         <option value="efectivo_pendiente">Efectivo pendiente</option>
+        <option value="abonado">Abonado</option>
         <option value="pagado">Pagado</option>
       </select>
+
       <label>Notas internas</label>
       <input type="text" id="fin-notes" placeholder="Ej: Descuento clienta recurrente">
-      <button onclick="saveFinance()">Guardar ajuste</button>
+
+      <button onclick="verifyPayment()">Registrar pago / abono y notificar</button>
+      <button class="btn-ghost" onclick="saveFinance()">Guardar ajuste sin pago</button>
       <button class="btn-ghost" onclick="closeFinanceModal()">Cancelar</button>
     </div>
   </div>
