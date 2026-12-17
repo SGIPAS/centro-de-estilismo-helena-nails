@@ -15,7 +15,7 @@ pool.on('error', (err) => {
 
 const run = async (text, params) => {
   const res = await pool.query(text, params);
-  return { lastID: res.rows[0]?.id, changes: res.rowCount };
+  return { lastID: res.rows[0] ? res.rows[0].id : undefined, changes: res.rowCount };
 };
 
 const get = async (text, params) => {
@@ -37,7 +37,7 @@ async function initDB() {
     throw err;
   }
 
-  // Tabla de usuarios (se mantiene igual)
+  // Usuarios
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
@@ -48,7 +48,7 @@ async function initDB() {
     )
   `);
 
-  // Tabla de servicios (reemplaza a products)
+  // Servicios
   await pool.query(`
     CREATE TABLE IF NOT EXISTS services (
       id SERIAL PRIMARY KEY,
@@ -60,7 +60,7 @@ async function initDB() {
     )
   `);
 
-  // Tabla de citas (reemplaza a orders)
+  // Citas
   await pool.query(`
     CREATE TABLE IF NOT EXISTS appointments (
       id SERIAL PRIMARY KEY,
@@ -74,18 +74,23 @@ async function initDB() {
     )
   `);
 
-  // Tabla de suscripciones push (más limpia)
+  // Suscripciones push
   await pool.query(`
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id),
+      user_id INTEGER REFERENCES users(id),
       endpoint TEXT UNIQUE NOT NULL,
       p256dh TEXT NOT NULL,
       auth TEXT NOT NULL
     )
   `);
 
-  // Configuraciones (horario de atención, datos de pago, etc.)
+  // Permitir user_id NULL para las suscripciones del administrador
+  await pool.query(`
+    ALTER TABLE push_subscriptions ALTER COLUMN user_id DROP NOT NULL
+  `);
+
+  // Configuraciones
   await pool.query(`
     CREATE TABLE IF NOT EXISTS settings (
       id INTEGER PRIMARY KEY DEFAULT 1,
@@ -106,23 +111,41 @@ async function initDB() {
   await pool.query(`
     ALTER TABLE settings ADD COLUMN IF NOT EXISTS closing_hour TIME DEFAULT '18:00'
   `);
-    // Nuevas columnas para gestión de pagos
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'pendiente'`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'pago_movil'`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_proof TEXT`); // Guardará la imagen en Base64
 
-  console.log('Tablas verificadas/creadas correctamente para el Salón.');
-}
+  // Asegurar fila única de settings
+  await pool.query(`
+    INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING
+  `);
 
-module.exports = { pool, run, get, all, initDB };
+  // Columnas de pagos en appointments
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'pendiente'
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'pago_movil'
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_proof TEXT
+  `);
+
   // Columnas financieras y de control en appointments
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS expected_amount REAL`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS discount_amount REAL DEFAULT 0`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS actual_amount REAL`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS admin_notes TEXT`);
-  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_verified_at TIMESTAMP`);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS expected_amount REAL
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS discount_amount REAL DEFAULT 0
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS actual_amount REAL
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS admin_notes TEXT
+  `);
+  await pool.query(`
+    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_verified_at TIMESTAMP
+  `);
 
-  // Backfill de citas existentes con el precio del servicio
+  // Backfill de citas existentes
   await pool.query(`
     UPDATE appointments a
     SET expected_amount = s.price
@@ -131,6 +154,11 @@ module.exports = { pool, run, get, all, initDB };
   `);
   await pool.query(`
     UPDATE appointments
-    SET actual_amount = COALESCE(expected_amount, 0) - COALESCE(discount_amount, 0)
+    SET actual_amount = GREATEST(0, COALESCE(expected_amount, 0) - COALESCE(discount_amount, 0))
     WHERE actual_amount IS NULL
   `);
+
+  console.log('Tablas verificadas/creadas correctamente para EM NAILS.');
+}
+
+module.exports = { pool, run, get, all, initDB };
