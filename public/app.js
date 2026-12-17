@@ -1,31 +1,61 @@
 // public/app.js
+const VAPID_PUBLIC_KEY =
+  'BGjDIWk84B3XzI5MGUQl5N1-xd7pBBPWMZ3DBCur1zhWT2vgECwdnzxDbRBUpboIFmPw6fukYAJas7EP9Icpl5s';
+
 let currentUser = null;
+let servicesCache = [];
 
 document.addEventListener('DOMContentLoaded', () => {
-  loadServices();
   const savedUser = localStorage.getItem('helena_user');
   if (savedUser) {
-    currentUser = JSON.parse(savedUser);
-    showLoggedIn();
-    loadMyAppointments();
+    try {
+      currentUser = JSON.parse(savedUser);
+      showLoggedIn();
+      loadMyAppointments();
+    } catch (e) {
+      localStorage.removeItem('helena_user');
+    }
   }
-  // Poner fecha mínima de hoy en el input
-  document.getElementById('booking-date').min = new Date().toISOString().split('T')[0];
+
+  const dateInput = document.getElementById('booking-date');
+  if (dateInput) {
+    dateInput.min = new Date().toISOString().split('T')[0];
+  }
+
+  loadServices();
 });
 
 async function login() {
-  const name = document.getElementById('name-input').value.trim();
+  const input = document.getElementById('name-input');
+  const name = input.value.trim();
   if (!name) return alert('Escribe tu nombre');
-  const res = await fetch('/api/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, isAdmin: false })
-  });
-  currentUser = await res.json();
-  localStorage.setItem('helena_user', JSON.stringify(currentUser));
-  showLoggedIn();
-  loadMyAppointments();
-  subscribeToPush();
+
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, isAdmin: false })
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) return alert(data.error || 'No se pudo iniciar sesión');
+
+    currentUser = data;
+    localStorage.setItem('helena_user', JSON.stringify(currentUser));
+    showLoggedIn();
+    loadMyAppointments();
+    subscribeToPush();
+  } catch (err) {
+    alert('Error de conexión al iniciar sesión.');
+    console.error(err);
+  }
+}
+
+function logout() {
+  localStorage.removeItem('helena_user');
+  currentUser = null;
+  document.getElementById('user-area').classList.add('hidden');
+  document.getElementById('login-area').classList.remove('hidden');
+  document.getElementById('my-appointments').classList.add('hidden');
 }
 
 function showLoggedIn() {
@@ -36,30 +66,68 @@ function showLoggedIn() {
 }
 
 async function loadServices() {
-  const res = await fetch('/api/services');
-  const services = await res.json();
   const container = document.getElementById('services-container');
-  
-  if (!Array.isArray(services) || services.length === 0) {
-    container.innerHTML = '<p>No hay servicios disponibles por ahora.</p>';
-    return;
-  }
+  container.innerHTML = '<p style="color: var(--muted); text-align:center; grid-column:1/-1;">Cargando servicios...</p>';
 
-  container.innerHTML = services.map(s => `
-    <div class="product-card">
-      <h3>${s.name}</h3>
-      <p class="price">$${s.price.toFixed(2)}</p>
-      <p class="stock">Duración: ${s.duration_minutes} min</p>
-      <button onclick="openBooking(${s.id}, '${s.name}')">Reservar</button>
-    </div>
-  `).join('');
+  try {
+    const res = await fetch('/api/services');
+    const text = await res.text();
+    let services;
+    try {
+      services = JSON.parse(text);
+    } catch {
+      throw new Error(`Respuesta inválida del servidor (${res.status}): ${text.slice(0, 120)}`);
+    }
+
+    if (!res.ok) {
+      throw new Error(services.error || `Error ${res.status}`);
+    }
+
+    if (!Array.isArray(services) || services.length === 0) {
+      container.innerHTML =
+        '<p style="color: var(--muted); text-align:center; grid-column:1/-1;">Aún no hay servicios disponibles. Configúralos desde el panel admin.</p>';
+      return;
+    }
+
+    servicesCache = services;
+
+    container.innerHTML = services
+      .map(
+        (s) => `
+      <article class="product-card">
+        <span class="category">${s.category || 'servicio'}</span>
+        <h3>${s.name}</h3>
+        <p class="price">$${Number(s.price).toFixed(2)}</p>
+        <p class="duration">Duración: ${s.duration_minutes} min</p>
+        <button onclick="openBooking(${s.id})">Reservar cita</button>
+      </article>`
+      )
+      .join('');
+  } catch (err) {
+    console.error('Error cargando servicios:', err);
+    container.innerHTML = `
+      <div style="grid-column:1/-1; text-align:center; color:var(--muted); border:1px solid var(--gold-line); padding:1.5rem; border-radius:10px;">
+        <p style="color:#e06c60; margin-bottom:.5rem;">No se pudieron cargar los servicios.</p>
+        <p style="font-size:.78rem; word-break:break-word;">${err.message}</p>
+        <button onclick="loadServices()" style="margin-top:1rem;">Reintentar</button>
+      </div>
+    `;
+  }
 }
 
-function openBooking(id, name) {
+function openBooking(id) {
   if (!currentUser) return alert('Debes iniciar sesión primero');
-  document.getElementById('modal-service-id').value = id;
-  document.getElementById('modal-service-name').textContent = name;
+
+  const service = servicesCache.find((s) => Number(s.id) === Number(id));
+  if (!service) return alert('Servicio no encontrado');
+
+  document.getElementById('modal-service-id').value = service.id;
+  document.getElementById('modal-service-name').textContent = service.name;
   document.getElementById('booking-modal').classList.remove('hidden');
+}
+
+function closeBooking() {
+  document.getElementById('booking-modal').classList.add('hidden');
 }
 
 async function confirmBooking() {
@@ -70,85 +138,133 @@ async function confirmBooking() {
 
   if (!date || !time) return alert('Selecciona fecha y hora');
 
-  const res = await fetch('/api/appointments', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId: currentUser.id, serviceId, date, time, notes })
-  });
-  
-  const data = await res.json();
-  if (data.error) return alert(data.error);
-  
-  alert('¡Cita agendada con éxito! El administrador la confirmará pronto.');
-  document.getElementById('booking-modal').classList.add('hidden');
-  loadMyAppointments();
+  try {
+    const res = await fetch('/api/appointments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: currentUser.id,
+        serviceId,
+        date,
+        time,
+        notes
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) return alert(data.error || 'No se pudo agendar');
+
+    alert('¡Cita agendada con éxito! El administrador la confirmará pronto.');
+    closeBooking();
+    loadMyAppointments();
+  } catch (err) {
+    alert('Error de conexión al agendar la cita.');
+    console.error(err);
+  }
+}
+
+function formatDate(value) {
+  if (!value) return '';
+  return String(value).slice(0, 10);
+}
+
+function formatTime(value) {
+  if (!value) return '';
+  return String(value).slice(0, 5);
 }
 
 async function loadMyAppointments() {
   if (!currentUser) return;
-  const res = await fetch(`/api/appointments?userId=${currentUser.id}`);
-  const appts = await res.json();
   const container = document.getElementById('appointments-list');
 
-  if (appts.length === 0) {
-    container.innerHTML = '<p>No tienes citas agendadas.</p>';
-    return;
-  }
+  try {
+    const res = await fetch(`/api/appointments?userId=${currentUser.id}`);
+    const appts = await res.json();
+    if (!res.ok) throw new Error(appts.error || 'Error cargando citas');
 
-  container.innerHTML = appts.map(a => `
-    <div class="order" style="border-left: 4px solid ${a.payment_status === 'pagado' ? '#00b894' : '#fdcb6e'}">
-      <div class="order-header">
-        <strong>${a.service_name}</strong>
-        <span class="status ${a.status}">${a.status}</span>
-      </div>
-      <p>📅 ${a.appointment_date.split('T')[0]} a las ⏰ ${a.start_time.substring(0, 5)}</p>
-      <p>Precio: $${a.price.toFixed(2)}</p>
-      <p>Pago: <strong>${a.payment_status.toUpperCase()}</strong> (${a.payment_method === 'efectivo' ? 'Efectivo' : 'Pago Móvil'})</p>
-      
-      ${a.payment_status === 'pendiente' ? `
-        <div class="payment-section">
-          <h4>Opciones de Pago</h4>
-          ${a.payment_method === 'pago_movil' ? `
-            <p>Sube tu comprobante:</p>
-            <input type="file" id="capture-${a.id}" accept="image/*">
-            <button onclick="uploadPayment(${a.id})">Enviar Comprobante</button>
-          ` : `
-            <button onclick="notifyCash(${a.id})" style="background: #0984e3;">Avisar que pagaré en efectivo</button>
-          `}
-        </div>
-      ` : ''}
-      <a href="/api/appointments/${a.id}/ics" target="_blank">
-        <button style="background: #6c5ce7; margin-top: 10px;">📅 Añadir a mi Calendario</button>
-      </a>
-    </div>
-  `).join('');
+    if (!appts.length) {
+      container.innerHTML =
+        '<p style="color:var(--muted); text-align:center;">No tienes citas agendadas aún.</p>';
+      return;
+    }
+
+    container.innerHTML = appts
+      .map((a) => {
+        const paymentStatus = a.payment_status || 'pendiente';
+        const paymentMethod = a.payment_method || 'pago_movil';
+        const status = a.status || 'pendiente';
+
+        return `
+        <article class="order">
+          <div class="order-header">
+            <strong>${a.service_name}</strong>
+            <span class="status ${status}">${status}</span>
+          </div>
+          <p>📅 ${formatDate(a.appointment_date)} · ⏰ ${formatTime(a.start_time)}</p>
+          <p>Precio: <strong>$${Number(a.price).toFixed(2)}</strong></p>
+          <p>
+            Pago: <strong>${paymentStatus.toUpperCase()}</strong>
+            (${paymentMethod === 'efectivo' ? 'Efectivo' : 'Pago Móvil'})
+          </p>
+
+          ${
+            paymentStatus === 'pendiente'
+              ? `
+            <div class="payment-section">
+              <h4>Opciones de pago</h4>
+              ${
+                paymentMethod === 'pago_movil'
+                  ? `
+                    <p style="font-size:.78rem; margin-bottom:.5rem;">Sube tu comprobante (imagen menor a 2MB):</p>
+                    <input type="file" id="capture-${a.id}" accept="image/*">
+                    <button onclick="uploadPayment(${a.id})">Enviar comprobante</button>
+                  `
+                  : `
+                    <button onclick="notifyCash(${a.id})">Avisar que pagaré en efectivo</button>
+                  `
+              }
+            </div>`
+              : ''
+          }
+
+          <a href="/api/appointments/${a.id}/ics" target="_blank" rel="noopener">
+            <button class="btn-ghost" style="margin-top:.8rem;">📅 Añadir a mi calendario</button>
+          </a>
+        </article>`;
+      })
+      .join('');
+  } catch (err) {
+    console.error(err);
+    container.innerHTML =
+      '<p style="color:#e06c60; text-align:center;">No se pudieron cargar tus citas.</p>';
+  }
 }
 
-// Lógica para subir imagen convertida a Base64 con validación de peso
 async function uploadPayment(id) {
   const fileInput = document.getElementById(`capture-${id}`);
-  if (!fileInput.files.length) return alert('Selecciona una imagen');
-  
+  if (!fileInput || !fileInput.files.length) return alert('Selecciona una imagen');
+
   const file = fileInput.files[0];
-  
-  // Validar que no pese más de 2MB (2,000,000 bytes)
   if (file.size > 2000000) {
     return alert('La imagen es muy grande. Usa una menor a 2MB');
   }
 
   const reader = new FileReader();
-  reader.onload = async function(e) {
-    const base64String = e.target.result;
-    const res = await fetch(`/api/appointments/${id}/pay`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64: base64String })
-    });
-    if (res.ok) {
-      alert('Comprobante enviado. El administrador lo verificará pronto.');
-      loadMyAppointments();
-    } else {
-      alert('Hubo un error al subir el comprobante.');
+  reader.onload = async function (e) {
+    try {
+      const res = await fetch(`/api/appointments/${id}/pay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: e.target.result })
+      });
+      if (res.ok) {
+        alert('Comprobante enviado. El administrador lo verificará pronto.');
+        loadMyAppointments();
+      } else {
+        alert('Hubo un error al subir el comprobante.');
+      }
+    } catch (err) {
+      alert('Error de conexión al subir el comprobante.');
+      console.error(err);
     }
   };
   reader.readAsDataURL(file);
@@ -161,23 +277,24 @@ async function notifyCash(id) {
   loadMyAppointments();
 }
 
-// --- Push Notifications ---
 async function subscribeToPush() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   try {
     const registration = await navigator.serviceWorker.register('/sw.js');
     await navigator.serviceWorker.ready;
+
     let subscription = await registration.pushManager.getSubscription();
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array('BGjDIWk84B3XzI5MGUQl5N1-xd7pBBPWMZ3DBCur1zhWT2vgECwdnzxDbRBUpboIFmPw6fukYAJas7EP9Icpl5s') // ⚠️ PEGA TU CLAVE PÚBLICA AQUÍ
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
       });
     }
+
     await fetch('/api/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: currentUser.id, subscription })
+      body: JSON.stringify({ userId: currentUser ? currentUser.id : null, subscription })
     });
   } catch (err) {
     console.warn('Push no disponible:', err);
@@ -185,8 +302,8 @@ async function subscribeToPush() {
 }
 
 function urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
   const rawData = window.atob(base64);
   const outputArray = new Uint8Array(rawData.length);
   for (let i = 0; i < rawData.length; ++i) {
