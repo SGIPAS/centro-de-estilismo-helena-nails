@@ -3,45 +3,144 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Helena Nails - Reservas</title>
+  <title>EM NAILS — Estilismo & Manicure</title>
+  <meta name="theme-color" content="#0a0a0c">
   <link rel="manifest" href="/manifest.json">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header>
-    <h1>💅 Helena Nails</h1>
-    <div id="login-area">
-      <input type="text" id="name-input" placeholder="Tu nombre">
-      <button onclick="login()">Entrar</button>
-    </div>
-    <div id="user-area" class="hidden">
-      <span id="welcome-text"></span>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="EM NAILS inicio">
+        <svg class="logo-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <defs>
+            <linearGradient id="goldGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f3dfb6"/>
+              <stop offset="55%" stop-color="#d4af6a"/>
+              <stop offset="100%" stop-color="#b88a44"/>
+            </linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="30" fill="none" stroke="url(#goldGrad)" stroke-width="1.4"/>
+          <circle cx="32" cy="32" r="25.5" fill="none" stroke="url(#goldGrad)" stroke-width="0.7" opacity="0.55"/>
+          <text x="32" y="40.5" text-anchor="middle" font-family="Cormorant Garamond, serif" font-size="23" font-weight="600" fill="url(#goldGrad)" letter-spacing="1">EM</text>
+          <path d="M46 16l1.4 3.2 3.2 1.4-3.2 1.4L46 25.2l-1.4-3.2-3.2-1.4 3.2-1.4z" fill="#f3dfb6" opacity="0.9"/>
+        </svg>
+        <div class="brand-text">
+          <span class="brand-name">EM NAILS</span>
+          <span class="brand-sub">Estilismo & Manicure</span>
+        </div>
+      </a>
+
+      <div id="login-area">
+        <input type="text" id="name-input" placeholder="Tu nombre" autocomplete="name">
+        <button onclick="login()">Entrar</button>
+      </div>
+
+      <div id="user-area" class="hidden">
+        <span id="welcome-text"></span>
+        <button class="btn-ghost" onclick="logout()">Salir</button>
+      </div>
     </div>
   </header>
 
-  <main>
-    <section id="services-container" class="products-grid"></section>
-    <section id="my-appointments" class="hidden">
-      <h2>Mis Citas</h2>
-      <div id="appointments-list"></div>
+  <main id="top">
+    <section class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow">Centro de Estilismo & Nails</span>
+        <h1 class="hero-title">Elegancia que se nota,<br>detalles que permanecen.</h1>
+        <p>
+          En EM NAILS cuidamos cada detalle: manicure, estilismo y una experiencia
+          pensada para que salgas impecable. Reserva tu cita en línea y recibe
+          recordatorios directamente en tu dispositivo.
+        </p>
+        <div class="hero-actions">
+          <a href="#servicios"><button>Reservar cita</button></a>
+          <a href="#politicas"><button class="btn-ghost">Política de citas</button></a>
+        </div>
+      </div>
+
+      <div class="hero-emblem" aria-hidden="true">
+        <div class="emblem-ring">
+          <div>
+            <span>EM</span>
+            <small>Nails · Estilo</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="policy-section" id="politicas">
+      <div class="policy-card">
+        <p class="policy-script">EM Nails</p>
+        <h2 class="policy-title">POLÍTICA DE CITAS</h2>
+        <div class="gold-divider"></div>
+
+        <div class="policy-list">
+          <div class="policy-item">Asistir sin acompañantes.</div>
+          <div class="policy-item">El día de tu cita, cancelar tu servicio completo.</div>
+          <div class="policy-item">
+            Cuentas con <strong>10 minutos de espera sin excepción.</strong>
+            <span class="sub">
+              Después de ese tiempo no podré recibirte hasta que haya otro espacio
+              disponible en la agenda.
+            </span>
+          </div>
+          <div class="policy-item">
+            El retiro de gel o soft gel tiene costo extra y lleva su tiempo.
+          </div>
+        </div>
+
+        <div class="policy-note">
+          Consulte su precio antes de agendar.
+          <span>(Se evalúa largo, forma y decoración)</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="services-section" id="servicios">
+      <div class="section-head">
+        <span class="eyebrow">Experiencia EM NAILS</span>
+        <h2 class="section-title">Servicios & Reservas</h2>
+        <p class="section-sub">
+          Selecciona el servicio que deseas, elige fecha y hora, y tu cita quedará
+          registrada para confirmación.
+        </p>
+      </div>
+      <div id="services-container" class="products-grid"></div>
+    </section>
+
+    <section id="my-appointments" class="appointments-section hidden">
+      <div class="section-head">
+        <span class="eyebrow">Tu agenda</span>
+        <h2 class="section-title">Mis Citas</h2>
+      </div>
+      <div id="appointments-list" class="appointments-list"></div>
     </section>
   </main>
 
-  <!-- Modal para Reservar -->
-  <div id="booking-modal" class="modal hidden">
+  <div id="booking-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-content">
       <h2>Reservar: <span id="modal-service-name"></span></h2>
       <input type="hidden" id="modal-service-id">
-      <label>Fecha:</label>
+
+      <label for="booking-date">Fecha</label>
       <input type="date" id="booking-date">
-      <label>Hora:</label>
+
+      <label for="booking-time">Hora</label>
       <input type="time" id="booking-time">
-      <label>Notas (opcional):</label>
-      <input type="text" id="booking-notes" placeholder="Ej: Uñas cortas">
-      <button onclick="confirmBooking()">Agendar Cita</button>
-      <button onclick="document.getElementById('booking-modal').classList.add('hidden')">Cancelar</button>
+
+      <label for="booking-notes">Notas (opcional)</label>
+      <input type="text" id="booking-notes" placeholder="Ej: Uñas cortas, diseño minimalista">
+
+      <button onclick="confirmBooking()">Agendar cita</button>
+      <button class="btn-ghost" onclick="closeBooking()">Cancelar</button>
     </div>
   </div>
+
+  <footer class="site-footer">
+    <strong>EM NAILS</strong><br>
+    Estilismo & Manicure · Belleza con carácter
+  </footer>
 
   <script src="/app.js"></script>
 </body>
