@@ -37,7 +37,6 @@ async function initDB() {
     throw err;
   }
 
-  // Usuarios
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id SERIAL PRIMARY KEY,
@@ -48,7 +47,6 @@ async function initDB() {
     )
   `);
 
-  // Servicios
   await pool.query(`
     CREATE TABLE IF NOT EXISTS services (
       id SERIAL PRIMARY KEY,
@@ -60,7 +58,6 @@ async function initDB() {
     )
   `);
 
-  // Citas
   await pool.query(`
     CREATE TABLE IF NOT EXISTS appointments (
       id SERIAL PRIMARY KEY,
@@ -74,7 +71,6 @@ async function initDB() {
     )
   `);
 
-  // Suscripciones push
   await pool.query(`
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id SERIAL PRIMARY KEY,
@@ -85,12 +81,10 @@ async function initDB() {
     )
   `);
 
-  // Permitir user_id NULL para las suscripciones del administrador
   await pool.query(`
     ALTER TABLE push_subscriptions ALTER COLUMN user_id DROP NOT NULL
   `);
 
-  // Configuraciones
   await pool.query(`
     CREATE TABLE IF NOT EXISTS settings (
       id INTEGER PRIMARY KEY DEFAULT 1,
@@ -102,60 +96,51 @@ async function initDB() {
     )
   `);
 
+  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS admin_password_hash TEXT`);
+  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS opening_hour TIME DEFAULT '08:00'`);
+  await pool.query(`ALTER TABLE settings ADD COLUMN IF NOT EXISTS closing_hour TIME DEFAULT '18:00'`);
+  await pool.query(`INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`);
+
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'pendiente'`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'pago_movil'`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_proof TEXT`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS expected_amount REAL`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS discount_amount REAL DEFAULT 0`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS actual_amount REAL`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS admin_notes TEXT`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_verified_at TIMESTAMP`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_reference TEXT`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS amount_paid REAL DEFAULT 0`);
+
   await pool.query(`
-    ALTER TABLE settings ADD COLUMN IF NOT EXISTS admin_password_hash TEXT
-  `);
-  await pool.query(`
-    ALTER TABLE settings ADD COLUMN IF NOT EXISTS opening_hour TIME DEFAULT '08:00'
-  `);
-  await pool.query(`
-    ALTER TABLE settings ADD COLUMN IF NOT EXISTS closing_hour TIME DEFAULT '18:00'
+    CREATE TABLE IF NOT EXISTS payments (
+      id SERIAL PRIMARY KEY,
+      appointment_id INTEGER NOT NULL REFERENCES appointments(id) ON DELETE CASCADE,
+      amount REAL NOT NULL,
+      method TEXT,
+      reference TEXT,
+      proof_url TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
   `);
 
-  // Asegurar fila única de settings
-  await pool.query(`
-    INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING
-  `);
-
-  // Columnas de pagos en appointments
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_status TEXT DEFAULT 'pendiente'
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_method TEXT DEFAULT 'pago_movil'
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_proof TEXT
-  `);
-
-  // Columnas financieras y de control en appointments
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS expected_amount REAL
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS discount_amount REAL DEFAULT 0
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS actual_amount REAL
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS admin_notes TEXT
-  `);
-  await pool.query(`
-    ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_verified_at TIMESTAMP
-  `);
-
-  // Backfill de citas existentes
   await pool.query(`
     UPDATE appointments a
     SET expected_amount = s.price
     FROM services s
     WHERE a.service_id = s.id AND a.expected_amount IS NULL
   `);
+
   await pool.query(`
     UPDATE appointments
     SET actual_amount = GREATEST(0, COALESCE(expected_amount, 0) - COALESCE(discount_amount, 0))
     WHERE actual_amount IS NULL
+  `);
+
+  await pool.query(`
+    UPDATE appointments
+    SET amount_paid = COALESCE(actual_amount, expected_amount, 0)
+    WHERE payment_status = 'pagado' AND COALESCE(amount_paid, 0) = 0
   `);
 
   console.log('Tablas verificadas/creadas correctamente para EM NAILS.');
