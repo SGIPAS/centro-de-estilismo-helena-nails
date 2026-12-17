@@ -28,7 +28,10 @@
           <span class="brand-sub">Panel de Administración</span>
         </div>
       </div>
-      <button class="btn-ghost" onclick="logout()">Salir</button>
+      <div style="display:flex; gap:.6rem; align-items:center;">
+        <span id="push-badge" class="status">Push: verificando…</span>
+        <button class="btn-ghost" onclick="logout()">Salir</button>
+      </div>
     </div>
   </header>
 
@@ -46,36 +49,219 @@
     </section>
 
     <section id="admin-content" class="hidden">
-      <h2>⚙️ Configuración del Salón</h2>
-      <form id="settings-form">
-        <label>Hora de apertura</label>
-        <input type="time" id="opening_hour" required>
-        <label>Hora de cierre</label>
-        <input type="time" id="closing_hour" required>
-        <button type="submit">Guardar horario</button>
-      </form>
+      <!-- Barra de notificaciones -->
+      <div class="admin-topbar">
+        <div>
+          <strong style="color:var(--gold-light);">Notificaciones Push (Admin)</strong>
+          <p id="push-help" style="color:var(--muted); font-size:.78rem; margin:.2rem 0 0;">
+            Activa las notificaciones para recibir avisos de nuevas reservas y comprobantes.
+          </p>
+        </div>
+        <div style="display:flex; gap:.6rem; flex-wrap:wrap;">
+          <button onclick="subscribeToPush(0)">🔔 Activar / Renovar</button>
+          <button class="btn-ghost" onclick="testPush()">Probar push</button>
+        </div>
+      </div>
 
-      <h2>💅 Gestión de Servicios</h2>
-      <form id="service-form">
-        <input type="text" id="s-name" placeholder="Nombre (Ej: Manicure)" required>
-        <input type="number" id="s-price" placeholder="Precio" step="0.01" required>
-        <input type="number" id="s-duration" placeholder="Duración (min)" required>
-        <select id="s-category">
-          <option value="manicure">Manicure</option>
-          <option value="estilismo">Estilismo</option>
-          <option value="otros">Otros</option>
-        </select>
-        <button type="submit">Agregar servicio</button>
-      </form>
-      <div id="services-admin"></div>
+      <!-- Navegación por pestañas -->
+      <nav class="admin-tabs">
+        <button class="tab-btn active" data-tab="citas" onclick="switchTab('citas')">📅 Citas y Resumen</button>
+        <button class="tab-btn" data-tab="ingresos" onclick="switchTab('ingresos')">💵 Ingresos y Movimientos</button>
+        <button class="tab-btn" data-tab="servicios" onclick="switchTab('servicios')">💅 Servicios</button>
+        <button class="tab-btn" data-tab="config" onclick="switchTab('config')">⚙️ Configuración</button>
+      </nav>
 
-      <h2>📅 Agenda de Citas</h2>
-      <button onclick="chargeAll()" style="background:#8f2f2a;color:#fff;border-color:#c96b62;margin-bottom:1rem;width:100%;">
-        📢 Enviar recordatorio de cobro a todos
-      </button>
-      <div id="appointments-admin"></div>
+      <!-- TAB 1: CITAS Y RESUMEN -->
+      <div id="tab-citas" class="tab-panel">
+        <div class="filters-bar">
+          <div class="filter-group">
+            <label>Período</label>
+            <select id="filter-period" onchange="loadDashboard()">
+              <option value="week">Últimos 7 días</option>
+              <option value="month" selected>Mes actual</option>
+              <option value="year">Año actual</option>
+              <option value="all">Todo el historial</option>
+              <option value="custom">Rango personalizado</option>
+            </select>
+          </div>
+          <div class="filter-group hidden" id="custom-range">
+            <label>Desde</label>
+            <input type="date" id="filter-from">
+            <label>Hasta</label>
+            <input type="date" id="filter-to">
+          </div>
+          <div class="filter-group">
+            <label>Estado cita</label>
+            <select id="filter-status" onchange="loadDashboard()">
+              <option value="all">Todas</option>
+              <option value="pendiente">Pendientes</option>
+              <option value="confirmada">Confirmadas</option>
+              <option value="completada">Completadas</option>
+              <option value="cancelada">Canceladas</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <label>Estado pago</label>
+            <select id="filter-payment" onchange="loadDashboard()">
+              <option value="all">Todos</option>
+              <option value="pendiente">Pendiente</option>
+              <option value="en_revision">En revisión</option>
+              <option value="efectivo_pendiente">Efectivo pendiente</option>
+              <option value="pagado">Pagado</option>
+            </select>
+          </div>
+          <button onclick="loadDashboard()">Aplicar filtros</button>
+        </div>
+
+        <!-- KPIs -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span>Citas totales</span>
+            <strong id="kpi-total">0</strong>
+            <small id="kpi-estados">0 pend · 0 conf · 0 compl · 0 canc</small>
+          </div>
+          <div class="kpi-card">
+            <span>Planteado (esperado)</span>
+            <strong id="kpi-planteado">$0.00</strong>
+            <small>Valor según servicios agendados</small>
+          </div>
+          <div class="kpi-card kpi-gold">
+            <span>Recaudado confirmado</span>
+            <strong id="kpi-recaudado">$0.00</strong>
+            <small>Pagos verificados como pagados</small>
+          </div>
+          <div class="kpi-card">
+            <span>Por cobrar</span>
+            <strong id="kpi-porcobrar">$0.00</strong>
+            <small>Pendientes de cobro/verificación</small>
+          </div>
+          <div class="kpi-card">
+            <span>Descuentos otorgados</span>
+            <strong id="kpi-descuentos">$0.00</strong>
+            <small>Ajustes aplicados a clientas</small>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Fecha / Hora</th>
+                <th>Clienta</th>
+                <th>Servicio</th>
+                <th>Estado cita</th>
+                <th>Estado pago</th>
+                <th>Planteado</th>
+                <th>Descuento</th>
+                <th>Real</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="appointments-admin"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: INGRESOS Y MOVIMIENTOS -->
+      <div id="tab-ingresos" class="tab-panel hidden">
+        <div class="fin-summary">
+          <div>
+            <span>Recaudado confirmado (filtro actual)</span>
+            <strong id="fin-recaudado">$0.00</strong>
+          </div>
+          <div>
+            <span>Cuentas por cobrar</span>
+            <strong id="fin-porcobrar">$0.00</strong>
+          </div>
+          <div>
+            <span>Total descuentos</span>
+            <strong id="fin-descuentos">$0.00</strong>
+          </div>
+          <button class="btn-danger" onclick="chargeAll()">📢 Recordatorio de cobro a deudores</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Fecha</th>
+                <th>Clienta</th>
+                <th>Servicio</th>
+                <th>Método</th>
+                <th>Planteado</th>
+                <th>Descuento</th>
+                <th>Cobrado real</th>
+                <th>Estado pago</th>
+                <th>Comprobante</th>
+              </tr>
+            </thead>
+            <tbody id="movements-admin"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: SERVICIOS -->
+      <div id="tab-servicios" class="tab-panel hidden">
+        <h2>💅 Gestión de Servicios</h2>
+        <form id="service-form" class="inline-form">
+          <input type="text" id="s-name" placeholder="Nombre (Ej: Manicure Acrílico)" required>
+          <input type="number" id="s-price" placeholder="Precio" step="0.01" required>
+          <input type="number" id="s-duration" placeholder="Duración (min)" required>
+          <select id="s-category">
+            <option value="manicure">Manicure</option>
+            <option value="estilismo">Estilismo</option>
+            <option value="otros">Otros</option>
+          </select>
+          <button type="submit">Agregar servicio</button>
+        </form>
+        <div id="services-admin"></div>
+      </div>
+
+      <!-- TAB 4: CONFIGURACIÓN -->
+      <div id="tab-config" class="tab-panel hidden">
+        <h2>⚙️ Configuración del Salón</h2>
+        <form id="settings-form" class="inline-form">
+          <label>Hora apertura</label>
+          <input type="time" id="opening_hour" required>
+          <label>Hora cierre</label>
+          <input type="time" id="closing_hour" required>
+          <button type="submit">Guardar horario</button>
+        </form>
+      </div>
     </section>
   </main>
+
+  <!-- Modal de edición financiera -->
+  <div id="finance-modal" class="modal hidden">
+    <div class="modal-content">
+      <h2>Ajustar cobro — Cita <span id="fin-modal-id"></span></h2>
+      <input type="hidden" id="fin-id">
+      <label>Monto planteado</label>
+      <input type="number" id="fin-expected" step="0.01">
+      <label>Descuento</label>
+      <input type="number" id="fin-discount" step="0.01" value="0">
+      <label>Cobrado real (si difiere del cálculo)</label>
+      <input type="number" id="fin-actual" step="0.01" placeholder="Opcional: se calcula automático">
+      <label>Método de pago</label>
+      <select id="fin-method">
+        <option value="pago_movil">Pago Móvil</option>
+        <option value="efectivo">Efectivo</option>
+        <option value="transferencia">Transferencia</option>
+        <option value="punto">Punto de venta</option>
+      </select>
+      <label>Estado de pago</label>
+      <select id="fin-payment-status">
+        <option value="pendiente">Pendiente</option>
+        <option value="en_revision">En revisión</option>
+        <option value="efectivo_pendiente">Efectivo pendiente</option>
+        <option value="pagado">Pagado</option>
+      </select>
+      <label>Notas internas</label>
+      <input type="text" id="fin-notes" placeholder="Ej: Descuento clienta recurrente">
+      <button onclick="saveFinance()">Guardar ajuste</button>
+      <button class="btn-ghost" onclick="closeFinanceModal()">Cancelar</button>
+    </div>
+  </div>
 
   <script src="/admin.js"></script>
 </body>
