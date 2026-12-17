@@ -1,4 +1,3 @@
-// public/app.js
 const VAPID_PUBLIC_KEY =
   'BGjDIWk84B3XzI5MGUQl5N1-xd7pBBPWMZ3DBCur1zhWT2vgECwdnzxDbRBUpboIFmPw6fukYAJas7EP9Icpl5s';
 
@@ -172,6 +171,10 @@ function formatTime(value) {
   return String(value).slice(0, 5);
 }
 
+function fmtMoney(n) {
+  return '$' + Number(n || 0).toFixed(2);
+}
+
 async function loadMyAppointments() {
   if (!currentUser) return;
   const container = document.getElementById('appointments-list');
@@ -192,6 +195,9 @@ async function loadMyAppointments() {
         const paymentStatus = a.payment_status || 'pendiente';
         const paymentMethod = a.payment_method || 'pago_movil';
         const status = a.status || 'pendiente';
+        const total = Number(a.total_amount ?? a.actual_amount ?? a.price ?? 0);
+        const paid = Number(a.amount_paid || 0);
+        const balance = Number(a.balance_due ?? Math.max(0, total - paid));
 
         return `
         <article class="order">
@@ -200,14 +206,17 @@ async function loadMyAppointments() {
             <span class="status ${status}">${status}</span>
           </div>
           <p>📅 ${formatDate(a.appointment_date)} · ⏰ ${formatTime(a.start_time)}</p>
-          <p>Precio: <strong>$${Number(a.price).toFixed(2)}</strong></p>
-          <p>
-            Pago: <strong>${paymentStatus.toUpperCase()}</strong>
-            (${paymentMethod === 'efectivo' ? 'Efectivo' : 'Pago Móvil'})
-          </p>
+          <p>Total: <strong>${fmtMoney(total)}</strong> · Abonado: <strong>${fmtMoney(paid)}</strong> · Saldo: <strong>${fmtMoney(balance)}</strong></p>
+          <p>Pago: <strong>${paymentStatus.toUpperCase()}</strong> (${paymentMethod === 'efectivo' ? 'Efectivo' : 'Pago Móvil'})</p>
 
           ${
-            paymentStatus === 'pendiente'
+            paymentStatus === 'en_revision'
+              ? `<p style="color:var(--gold-light);">⏳ Comprobante en revisión por el salón.</p>`
+              : ''
+          }
+
+          ${
+            balance > 0.01 && paymentStatus !== 'pagado'
               ? `
             <div class="payment-section">
               <h4>Opciones de pago</h4>
@@ -215,6 +224,7 @@ async function loadMyAppointments() {
                 paymentMethod === 'pago_movil'
                   ? `
                     <p style="font-size:.78rem; margin-bottom:.5rem;">Sube tu comprobante (imagen menor a 2MB):</p>
+                    <input type="text" id="reference-${a.id}" placeholder="Referencia bancaria (últimos dígitos)">
                     <input type="file" id="capture-${a.id}" accept="image/*">
                     <button onclick="uploadPayment(${a.id})">Enviar comprobante</button>
                   `
@@ -241,6 +251,7 @@ async function loadMyAppointments() {
 
 async function uploadPayment(id) {
   const fileInput = document.getElementById(`capture-${id}`);
+  const refInput = document.getElementById(`reference-${id}`);
   if (!fileInput || !fileInput.files.length) return alert('Selecciona una imagen');
 
   const file = fileInput.files[0];
@@ -248,13 +259,15 @@ async function uploadPayment(id) {
     return alert('La imagen es muy grande. Usa una menor a 2MB');
   }
 
+  const payment_reference = refInput ? refInput.value.trim() : '';
+
   const reader = new FileReader();
   reader.onload = async function (e) {
     try {
       const res = await fetch(`/api/appointments/${id}/pay`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64: e.target.result })
+        body: JSON.stringify({ imageBase64: e.target.result, payment_reference })
       });
       if (res.ok) {
         alert('Comprobante enviado. El administrador lo verificará pronto.');
