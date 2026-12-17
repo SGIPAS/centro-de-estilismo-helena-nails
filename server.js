@@ -53,7 +53,8 @@ app.get('/api/health', async (req, res) => {
 async function sendPush(subs, payload) {
   if (!subs || !subs.length) return { sent: 0, failed: 0, errors: [] };
   const data = JSON.stringify(payload);
-  let sent = 0, failed = 0;
+  let sent = 0;
+  let failed = 0;
   const errors = [];
 
   await Promise.all(subs.map(async (sub) => {
@@ -235,7 +236,6 @@ app.get('/api/appointments', async (req, res) => {
   res.json(await all(query, params));
 });
 
-// Actualización integral de estado + finanzas
 app.put('/api/appointments/:id/status', async (req, res) => {
   const {
     status, payment_status, payment_method,
@@ -243,18 +243,28 @@ app.put('/api/appointments/:id/status', async (req, res) => {
   } = req.body;
 
   try {
-    const current = await get('SELECT * FROM appointments WHERE id = $1', [req.params.id]);
+    const current = await get(`
+      SELECT a.*, s.price AS base_price
+      FROM appointments a
+      JOIN services s ON a.service_id = s.id
+      WHERE a.id = $1
+    `, [req.params.id]);
+
     if (!current) return res.status(404).json({ error: 'Cita no encontrada' });
+
+    const baseExpected = current.expected_amount !== null && current.expected_amount !== undefined
+      ? Number(current.expected_amount)
+      : Number(current.base_price || 0);
 
     const newExpected = expected_amount !== undefined && expected_amount !== ''
       ? Number(expected_amount)
-      : Number(current.expected_amount || current.price || 0);
+      : baseExpected;
 
     const newDiscount = discount_amount !== undefined && discount_amount !== ''
       ? Number(discount_amount)
       : Number(current.discount_amount || 0);
 
-    let newActual = actual_amount !== undefined && actual_amount !== ''
+    const newActual = actual_amount !== undefined && actual_amount !== ''
       ? Number(actual_amount)
       : Math.max(0, newExpected - newDiscount);
 
@@ -305,9 +315,15 @@ app.put('/api/appointments/:id/status', async (req, res) => {
     }
 
     if (payment_status === 'pagado' && current.payment_status !== 'pagado') {
-      const appt = await get('SELECT user_id, appointment_date, start_time FROM appointments WHERE id = $1', [req.params.id]);
+      const appt = await get(
+        'SELECT user_id, appointment_date, start_time FROM appointments WHERE id = $1',
+        [req.params.id]
+      );
       if (appt) {
-        const userSubs = await all('SELECT * FROM push_subscriptions WHERE user_id = $1', [appt.user_id]);
+        const userSubs = await all(
+          'SELECT * FROM push_subscriptions WHERE user_id = $1',
+          [appt.user_id]
+        );
         await sendPush(userSubs, {
           title: '✅ Pago confirmado — EM NAILS',
           body: 'Hemos verificado tu pago. ¡Gracias por tu preferencia!',
