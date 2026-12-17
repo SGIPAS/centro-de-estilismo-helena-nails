@@ -115,3 +115,22 @@ async function initDB() {
 }
 
 module.exports = { pool, run, get, all, initDB };
+  // Columnas financieras y de control en appointments
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS expected_amount REAL`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS discount_amount REAL DEFAULT 0`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS actual_amount REAL`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS admin_notes TEXT`);
+  await pool.query(`ALTER TABLE appointments ADD COLUMN IF NOT EXISTS payment_verified_at TIMESTAMP`);
+
+  // Backfill de citas existentes con el precio del servicio
+  await pool.query(`
+    UPDATE appointments a
+    SET expected_amount = s.price
+    FROM services s
+    WHERE a.service_id = s.id AND a.expected_amount IS NULL
+  `);
+  await pool.query(`
+    UPDATE appointments
+    SET actual_amount = COALESCE(expected_amount, 0) - COALESCE(discount_amount, 0)
+    WHERE actual_amount IS NULL
+  `);
