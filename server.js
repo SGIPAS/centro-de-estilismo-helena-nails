@@ -8,9 +8,6 @@ const { pool, run, get, all, initDB } = require('./database');
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
 
 if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
   webpush.setVapidDetails(
@@ -198,13 +195,15 @@ app.post('/api/appointments', async (req, res) => {
       });
     }
 
-    await run(`
+    const inserted = await run(`
       INSERT INTO appointments
       (user_id, service_id, appointment_date, start_time, notes, payment_method,
-       expected_amount, discount_amount, actual_amount)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $7)
+       expected_amount, discount_amount, actual_amount, amount_paid)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $7, 0)
+      RETURNING id
     `, [userId, serviceId, date, time, notes || '', payment_method || 'pago_movil', service.price]);
 
+    const apptId = inserted.lastID;
     const client = await get('SELECT name FROM users WHERE id = $1', [userId]);
     const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
 
@@ -212,11 +211,11 @@ app.post('/api/appointments', async (req, res) => {
       title: '🔔 Nueva reserva pendiente — EM NAILS',
       body: `${client ? client.name : 'Una clienta'} reservó ${service.name} ($${Number(service.price).toFixed(2)}) para el ${date} a las ${String(time).slice(0, 5)}.`,
       urgent: true,
-      url: '/admin.html',
-      tag: 'nueva-cita-' + Date.now()
+      url: `/admin.html?appointment=${apptId}`,
+      tag: 'nueva-cita-' + apptId
     });
 
-    res.json({ success: true });
+    res.json({ success: true, id: apptId });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -225,7 +224,9 @@ app.post('/api/appointments', async (req, res) => {
 app.get('/api/appointments', async (req, res) => {
   const { userId } = req.query;
   let query = `
-    SELECT a.*, s.name as service_name, s.price, u.name as client_name
+    SELECT a.*, s.name as service_name, s.price, u.name as client_name,
+      COALESCE(a.actual_amount, GREATEST(0, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0))) AS total_amount,
+      GREATEST(0, COALESCE(a.actual_amount, GREATEST(0, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0))) - COALESCE(a.amount_paid,0)) AS balance_due
     FROM appointments a
     JOIN services s ON a.service_id = s.id
     JOIN users u ON a.user_id = u.id
@@ -239,10 +240,12 @@ app.get('/api/appointments', async (req, res) => {
   res.json(await all(query, params));
 });
 
+// Actualización de estado / ajustes sin registrar pago
 app.put('/api/appointments/:id/status', async (req, res) => {
   const {
     status, payment_status, payment_method,
-    expected_amount, discount_amount, actual_amount, admin_notes
+    expected_amount, discount_amount, actual_amount, admin_notes,
+    payment_reference, amount_paid
   } = req.body;
 
   try {
@@ -275,6 +278,15 @@ app.put('/api/appointments/:id/status', async (req, res) => {
     const newPaymentStatus = payment_status || current.payment_status || 'pendiente';
     const newPaymentMethod = payment_method || current.payment_method || 'pago_movil';
     const newAdminNotes = admin_notes !== undefined ? admin_notes : current.admin_notes;
+    const newReference = payment_reference !== undefined ? payment_reference : current.payment_reference;
+
+    let newPaid = amount_paid !== undefined && amount_paid !== ''
+      ? Number(amount_paid)
+      : Number(current.amount_paid || 0);
+
+    if (newPaymentStatus === 'pagado' && (amount_paid === undefined || amount_paid === '')) {
+      newPaid = newActual;
+    }
 
     await run(`
       UPDATE appointments SET
@@ -285,9 +297,11 @@ app.put('/api/appointments/:id/status', async (req, res) => {
         discount_amount = $5,
         actual_amount = $6,
         admin_notes = $7,
+        payment_reference = $8,
+        amount_paid = $9,
         payment_verified_at = CASE WHEN $2 = 'pagado' THEN COALESCE(payment_verified_at, NOW()) ELSE payment_verified_at END
-      WHERE id = $8
-    `, [newStatus, newPaymentStatus, newPaymentMethod, newExpected, newDiscount, newActual, newAdminNotes || '', req.params.id]);
+      WHERE id = $10
+    `, [newStatus, newPaymentStatus, newPaymentMethod, newExpected, newDiscount, newActual, newAdminNotes || '', newReference || '', newPaid, req.params.id]);
 
     if (status && status !== current.status) {
       const appt = await get(`
@@ -317,25 +331,99 @@ app.put('/api/appointments/:id/status', async (req, res) => {
       }
     }
 
-    if (payment_status === 'pagado' && current.payment_status !== 'pagado') {
-      const appt = await get(
-        'SELECT user_id, appointment_date, start_time FROM appointments WHERE id = $1',
-        [req.params.id]
-      );
-      if (appt) {
-        const userSubs = await all(
-          'SELECT * FROM push_subscriptions WHERE user_id = $1',
-          [appt.user_id]
-        );
-        await sendPush(userSubs, {
-          title: '✅ Pago confirmado — EM NAILS',
-          body: 'Hemos verificado tu pago. ¡Gracias por tu preferencia!',
-          url: '/'
-        });
-      }
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ================= VERIFICAR PAGO / ABONO =================
+app.post('/api/appointments/:id/verify-payment', async (req, res) => {
+  const { amount, reference, method } = req.body;
+
+  try {
+    const current = await get(`
+      SELECT a.*, s.price AS base_price, s.name AS service_name
+      FROM appointments a
+      JOIN services s ON a.service_id = s.id
+      WHERE a.id = $1
+    `, [req.params.id]);
+
+    if (!current) return res.status(404).json({ error: 'Cita no encontrada' });
+
+    const total = Number(
+      current.actual_amount !== null && current.actual_amount !== undefined
+        ? current.actual_amount
+        : Math.max(0, Number(current.expected_amount ?? current.base_price ?? 0) - Number(current.discount_amount || 0))
+    );
+
+    const paidBefore = Number(current.amount_paid || 0);
+    const abono = amount !== undefined && amount !== '' ? Number(amount) : 0;
+
+    if (isNaN(abono) || abono < 0) {
+      return res.status(400).json({ error: 'Monto de abono inválido' });
     }
 
-    res.json({ success: true });
+    const paidAfter = paidBefore + abono;
+    const isFull = paidAfter >= total - 0.01;
+    const newPaymentStatus = isFull ? 'pagado' : 'abonado';
+    const newStatus = isFull ? 'completada' : current.status;
+    const finalPaid = isFull ? total : paidAfter;
+
+    await run(`
+      UPDATE appointments SET
+        amount_paid = $1,
+        payment_status = $2,
+        status = $3,
+        payment_reference = $4,
+        payment_method = COALESCE($5, payment_method),
+        payment_verified_at = NOW()
+      WHERE id = $6
+    `, [
+      finalPaid,
+      newPaymentStatus,
+      newStatus,
+      reference || current.payment_reference || '',
+      method || current.payment_method,
+      req.params.id
+    ]);
+
+    if (abono > 0) {
+      await run(`
+        INSERT INTO payments (appointment_id, amount, method, reference, proof_url)
+        VALUES ($1, $2, $3, $4, $5)
+      `, [
+        req.params.id,
+        abono,
+        method || current.payment_method,
+        reference || '',
+        current.payment_proof || null
+      ]);
+    }
+
+    const userSubs = await all(
+      'SELECT * FROM push_subscriptions WHERE user_id = $1',
+      [current.user_id]
+    );
+
+    const saldo = Math.max(0, total - finalPaid);
+
+    await sendPush(userSubs, {
+      title: isFull ? '✅ Pago recibido — EM NAILS' : '💵 Abono recibido — EM NAILS',
+      body: isFull
+        ? `Confirmamos tu pago total de $${total.toFixed(2)} por ${current.service_name}. ¡Gracias!`
+        : `Recibimos un abono de $${abono.toFixed(2)}. Saldo pendiente: $${saldo.toFixed(2)}.`,
+      urgent: isFull,
+      url: '/'
+    });
+
+    res.json({
+      success: true,
+      amount_paid: finalPaid,
+      balance_due: saldo,
+      payment_status: newPaymentStatus,
+      status: newStatus
+    });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -373,7 +461,9 @@ app.get('/api/admin/dashboard', async (req, res) => {
     const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
     const appointments = await all(`
-      SELECT a.*, s.name as service_name, s.price as base_price, u.name as client_name
+      SELECT a.*, s.name as service_name, s.price as base_price, u.name as client_name,
+        COALESCE(a.actual_amount, GREATEST(0, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0))) AS total_amount,
+        GREATEST(0, COALESCE(a.actual_amount, GREATEST(0, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0))) - COALESCE(a.amount_paid,0)) AS balance_due
       FROM appointments a
       JOIN services s ON a.service_id = s.id
       JOIN users u ON a.user_id = u.id
@@ -389,10 +479,10 @@ app.get('/api/admin/dashboard', async (req, res) => {
         COUNT(*) FILTER (WHERE a.status = 'completada')::int as completadas,
         COUNT(*) FILTER (WHERE a.status = 'cancelada')::int as canceladas,
         COALESCE(SUM(CASE WHEN a.status != 'cancelada' THEN COALESCE(a.expected_amount, s.price) ELSE 0 END), 0)::float as planteado,
-        COALESCE(SUM(CASE WHEN a.status != 'cancelada' AND COALESCE(a.payment_status,'pendiente') = 'pagado'
-          THEN COALESCE(a.actual_amount, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0)) ELSE 0 END), 0)::float as recaudado,
-        COALESCE(SUM(CASE WHEN a.status != 'cancelada' AND COALESCE(a.payment_status,'pendiente') != 'pagado'
-          THEN COALESCE(a.actual_amount, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0)) ELSE 0 END), 0)::float as por_cobrar,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada' THEN COALESCE(a.amount_paid,0) ELSE 0 END), 0)::float as recaudado,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada'
+          THEN GREATEST(0, COALESCE(a.actual_amount, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0)) - COALESCE(a.amount_paid,0))
+          ELSE 0 END), 0)::float as por_cobrar,
         COALESCE(SUM(CASE WHEN a.status != 'cancelada' THEN COALESCE(a.discount_amount,0) ELSE 0 END), 0)::float as descuentos
       FROM appointments a
       JOIN services s ON a.service_id = s.id
@@ -455,19 +545,36 @@ END:VCALENDAR`;
 
 // ================= PAGOS =================
 app.post('/api/appointments/:id/pay', async (req, res) => {
-  const { imageBase64 } = req.body;
+  const { imageBase64, payment_reference } = req.body;
+
   try {
-    await run(
-      `UPDATE appointments SET payment_proof = $1, payment_status = 'en_revision' WHERE id = $2`,
-      [imageBase64, req.params.id]
-    );
+    await run(`
+      UPDATE appointments
+      SET payment_proof = $1, payment_status = 'en_revision',
+          payment_reference = COALESCE($2, payment_reference)
+      WHERE id = $3
+    `, [imageBase64, payment_reference || null, req.params.id]);
+
+    const info = await get(`
+      SELECT u.name AS client_name, s.name AS service_name,
+             a.appointment_date, a.start_time, a.payment_reference
+      FROM appointments a
+      JOIN users u ON a.user_id = u.id
+      JOIN services s ON a.service_id = s.id
+      WHERE a.id = $1
+    `, [req.params.id]);
+
+    const refText = payment_reference || (info && info.payment_reference) || '';
+
     const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
     await sendPush(adminSubs, {
       title: '💰 Comprobante recibido — EM NAILS',
-      body: 'Una clienta subió un comprobante de pago para revisión.',
+      body: `${info ? info.client_name : 'Una clienta'} subió comprobante de ${info ? info.service_name : 'servicio'}${refText ? ' (Ref: ' + refText + ')' : ''}.`,
       urgent: true,
-      url: '/admin.html'
+      url: `/admin.html?appointment=${req.params.id}`,
+      tag: 'proof-' + req.params.id
     });
+
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -475,18 +582,24 @@ app.post('/api/appointments/:id/pay', async (req, res) => {
 });
 
 app.post('/api/appointments/:id/cash', async (req, res) => {
-  await run(
-    `UPDATE appointments SET payment_status = 'efectivo_pendiente' WHERE id = $1`,
-    [req.params.id]
-  );
-  const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
-  await sendPush(adminSubs, {
-    title: '💵 Pago en efectivo anunciado',
-    body: 'Una clienta indicó que pagará en efectivo en el salón.',
-    urgent: true,
-    url: '/admin.html'
-  });
-  res.json({ success: true });
+  try {
+    await run(
+      `UPDATE appointments SET payment_status = 'efectivo_pendiente' WHERE id = $1`,
+      [req.params.id]
+    );
+
+    const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
+    await sendPush(adminSubs, {
+      title: '💵 Pago en efectivo anunciado',
+      body: 'Una clienta indicó que pagará en efectivo en el salón.',
+      urgent: true,
+      url: `/admin.html?appointment=${req.params.id}`
+    });
+
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ================= PUSH ADMIN / COBROS =================
@@ -519,22 +632,26 @@ app.post('/api/admin/charge-all', async (req, res) => {
   try {
     const debtors = await all(`
       SELECT DISTINCT user_id FROM appointments
-      WHERE (payment_status IS NULL OR payment_status NOT IN ('pagado'))
-        AND status != 'cancelada'
+      WHERE status != 'cancelada'
+        AND COALESCE(amount_paid,0) < COALESCE(actual_amount, COALESCE(expected_amount,0) - COALESCE(discount_amount,0))
     `);
+
     if (!debtors.length) {
       return res.json({ success: true, message: 'No hay deudores pendientes.' });
     }
+
     const userIds = debtors.map(d => d.user_id);
     const subs = await all(
       'SELECT * FROM push_subscriptions WHERE user_id = ANY($1::int[])',
       [userIds]
     );
+
     const result = await sendPush(subs, {
       title: 'EM NAILS — Recordatorio de pago',
       body: 'Hola. Te recordamos que tienes un saldo pendiente por tu servicio en EM NAILS. Para seguir ofreciéndote una atención impecable, te invitamos a ponerte al día. Gracias.',
       url: '/'
     });
+
     res.json({ success: true, message: `Recordatorio enviado a ${result.sent} dispositivo(s).` });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -546,6 +663,7 @@ app.post('/api/subscribe', async (req, res) => {
   const { endpoint, keys } = subscription || {};
   if (!endpoint || !keys) return res.status(400).json({ error: 'Suscripción inválida' });
   const dbUserId = userId === 0 || userId === null ? null : userId;
+
   try {
     await run(`
       INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
