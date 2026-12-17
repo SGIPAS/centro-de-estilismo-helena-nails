@@ -1,4 +1,3 @@
-// server.js
 require('dotenv').config();
 const express = require('express');
 const path = require('path');
@@ -12,7 +11,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:admin@helenanails.app',
+    process.env.VAPID_SUBJECT || 'mailto:admin@helenabelleza.app',
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
@@ -38,10 +37,7 @@ app.use('/api', async (req, res, next) => {
     next();
   } catch (err) {
     console.error('DB init error:', err);
-    res.status(500).json({
-      error: 'Error de base de datos: ' + err.message,
-      hint: 'Revisa DATABASE_URL en Vercel (sin corchetes y con la contraseña correcta)'
-    });
+    res.status(500).json({ error: 'Error de base de datos: ' + err.message });
   }
 });
 
@@ -55,9 +51,11 @@ app.get('/api/health', async (req, res) => {
 });
 
 async function sendPush(subs, payload) {
-  if (!subs || !subs.length) return 0;
+  if (!subs || !subs.length) return { sent: 0, failed: 0, errors: [] };
   const data = JSON.stringify(payload);
-  let sent = 0;
+  let sent = 0, failed = 0;
+  const errors = [];
+
   await Promise.all(subs.map(async (sub) => {
     try {
       await webpush.sendNotification({
@@ -66,15 +64,18 @@ async function sendPush(subs, payload) {
       }, data);
       sent++;
     } catch (err) {
+      failed++;
+      errors.push({ status: err.statusCode, body: err.body || err.message });
       if (err.statusCode === 404 || err.statusCode === 410) {
         await run('DELETE FROM push_subscriptions WHERE endpoint = $1', [sub.endpoint]).catch(() => {});
       }
     }
   }));
-  return sent;
+
+  return { sent, failed, errors };
 }
 
-// --- AUTH ---
+// ================= AUTH =================
 app.post('/api/login', async (req, res) => {
   const { name, password, isAdmin } = req.body;
   try {
@@ -136,14 +137,10 @@ app.post('/api/settings', async (req, res) => {
   res.json({ success: true });
 });
 
-// --- SERVICIOS ---
+// ================= SERVICIOS =================
 app.get('/api/services', async (req, res) => {
-  try {
-    const services = await all('SELECT * FROM services ORDER BY category, name');
-    res.json(services);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+  const services = await all('SELECT * FROM services ORDER BY category, name');
+  res.json(services);
 });
 
 app.post('/api/services', async (req, res) => {
@@ -170,11 +167,14 @@ app.delete('/api/services/:id', async (req, res) => {
   res.json({ success: true });
 });
 
-// --- CITAS ---
+// ================= CITAS =================
 app.post('/api/appointments', async (req, res) => {
   const { userId, serviceId, date, time, notes, payment_method } = req.body;
   try {
-    const service = await get('SELECT duration_minutes FROM services WHERE id = $1', [serviceId]);
+    const service = await get(
+      'SELECT name, price, duration_minutes FROM services WHERE id = $1',
+      [serviceId]
+    );
     if (!service) return res.status(404).json({ error: 'Servicio no encontrado' });
 
     const conflict = await get(`
@@ -196,14 +196,20 @@ app.post('/api/appointments', async (req, res) => {
 
     await run(`
       INSERT INTO appointments
-      (user_id, service_id, appointment_date, start_time, notes, payment_method)
-      VALUES ($1, $2, $3, $4, $5, $6)
-    `, [userId, serviceId, date, time, notes || '', payment_method || 'pago_movil']);
+      (user_id, service_id, appointment_date, start_time, notes, payment_method,
+       expected_amount, discount_amount, actual_amount)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $7)
+    `, [userId, serviceId, date, time, notes || '', payment_method || 'pago_movil', service.price]);
 
+    const client = await get('SELECT name FROM users WHERE id = $1', [userId]);
     const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
+
     await sendPush(adminSubs, {
-      title: '📅 Nueva cita agendada',
-      body: `Una clienta agendó para el ${date} a las ${time}.`
+      title: '🔔 Nueva reserva pendiente — EM NAILS',
+      body: `${client ? client.name : 'Una clienta'} reservó ${service.name} ($${Number(service.price).toFixed(2)}) para el ${date} a las ${String(time).slice(0, 5)}.`,
+      urgent: true,
+      url: '/admin.html',
+      tag: 'nueva-cita-' + Date.now()
     });
 
     res.json({ success: true });
@@ -229,41 +235,158 @@ app.get('/api/appointments', async (req, res) => {
   res.json(await all(query, params));
 });
 
+// Actualización integral de estado + finanzas
 app.put('/api/appointments/:id/status', async (req, res) => {
-  const { status, payment_status } = req.body;
+  const {
+    status, payment_status, payment_method,
+    expected_amount, discount_amount, actual_amount, admin_notes
+  } = req.body;
+
   try {
-    if (status) {
-      await run('UPDATE appointments SET status = $1 WHERE id = $2', [status, req.params.id]);
-      if (status === 'confirmada') {
-        const appt = await get(`
-          SELECT a.user_id, a.appointment_date, a.start_time, s.name as service_name
-          FROM appointments a JOIN services s ON a.service_id = s.id
-          WHERE a.id = $1
-        `, [req.params.id]);
-        if (appt) {
-          const userSubs = await all(
-            'SELECT * FROM push_subscriptions WHERE user_id = $1',
-            [appt.user_id]
-          );
+    const current = await get('SELECT * FROM appointments WHERE id = $1', [req.params.id]);
+    if (!current) return res.status(404).json({ error: 'Cita no encontrada' });
+
+    const newExpected = expected_amount !== undefined && expected_amount !== ''
+      ? Number(expected_amount)
+      : Number(current.expected_amount || current.price || 0);
+
+    const newDiscount = discount_amount !== undefined && discount_amount !== ''
+      ? Number(discount_amount)
+      : Number(current.discount_amount || 0);
+
+    let newActual = actual_amount !== undefined && actual_amount !== ''
+      ? Number(actual_amount)
+      : Math.max(0, newExpected - newDiscount);
+
+    const newStatus = status || current.status;
+    const newPaymentStatus = payment_status || current.payment_status || 'pendiente';
+    const newPaymentMethod = payment_method || current.payment_method || 'pago_movil';
+    const newAdminNotes = admin_notes !== undefined ? admin_notes : current.admin_notes;
+
+    await run(`
+      UPDATE appointments SET
+        status = $1,
+        payment_status = $2,
+        payment_method = $3,
+        expected_amount = $4,
+        discount_amount = $5,
+        actual_amount = $6,
+        admin_notes = $7,
+        payment_verified_at = CASE WHEN $2 = 'pagado' THEN COALESCE(payment_verified_at, NOW()) ELSE payment_verified_at END
+      WHERE id = $8
+    `, [newStatus, newPaymentStatus, newPaymentMethod, newExpected, newDiscount, newActual, newAdminNotes || '', req.params.id]);
+
+    if (status && status !== current.status) {
+      const appt = await get(`
+        SELECT a.user_id, a.appointment_date, a.start_time, s.name as service_name
+        FROM appointments a JOIN services s ON a.service_id = s.id
+        WHERE a.id = $1
+      `, [req.params.id]);
+
+      if (appt) {
+        const userSubs = await all(
+          'SELECT * FROM push_subscriptions WHERE user_id = $1',
+          [appt.user_id]
+        );
+        const titles = {
+          confirmada: '✨ Cita confirmada — EM NAILS',
+          cancelada: '❌ Cita cancelada — EM NAILS',
+          completada: '💅 Servicio completado — EM NAILS'
+        };
+        if (titles[status]) {
           await sendPush(userSubs, {
-            title: '✨ Cita confirmada — EM NAILS',
-            body: `Tu ${appt.service_name} quedó confirmada para el ${String(appt.appointment_date).slice(0, 10)} a las ${String(appt.start_time).slice(0, 5)}.`
+            title: titles[status],
+            body: `${appt.service_name} · ${String(appt.appointment_date).slice(0, 10)} a las ${String(appt.start_time).slice(0, 5)}.`,
+            urgent: status === 'confirmada',
+            url: '/'
           });
         }
       }
     }
-    if (payment_status) {
-      await run('UPDATE appointments SET payment_status = $1 WHERE id = $2', [
-        payment_status,
-        req.params.id
-      ]);
+
+    if (payment_status === 'pagado' && current.payment_status !== 'pagado') {
+      const appt = await get('SELECT user_id, appointment_date, start_time FROM appointments WHERE id = $1', [req.params.id]);
+      if (appt) {
+        const userSubs = await all('SELECT * FROM push_subscriptions WHERE user_id = $1', [appt.user_id]);
+        await sendPush(userSubs, {
+          title: '✅ Pago confirmado — EM NAILS',
+          body: 'Hemos verificado tu pago. ¡Gracias por tu preferencia!',
+          url: '/'
+        });
+      }
     }
+
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
+// ================= DASHBOARD ADMIN FINANCIERO =================
+app.get('/api/admin/dashboard', async (req, res) => {
+  try {
+    const { period = 'month', from, to, status, payment_status } = req.query;
+    const params = [];
+    const where = [];
+    let dateCondition = '';
+
+    if (from && to) {
+      params.push(from, to);
+      dateCondition = `a.appointment_date BETWEEN $${params.length - 1} AND $${params.length}`;
+    } else if (period === 'week') {
+      dateCondition = `a.appointment_date >= CURRENT_DATE - INTERVAL '7 days'`;
+    } else if (period === 'month') {
+      dateCondition = `a.appointment_date >= date_trunc('month', CURRENT_DATE)`;
+    } else if (period === 'year') {
+      dateCondition = `a.appointment_date >= date_trunc('year', CURRENT_DATE)`;
+    }
+
+    if (dateCondition) where.push(dateCondition);
+    if (status && status !== 'all') {
+      params.push(status);
+      where.push(`a.status = $${params.length}`);
+    }
+    if (payment_status && payment_status !== 'all') {
+      params.push(payment_status);
+      where.push(`COALESCE(a.payment_status, 'pendiente') = $${params.length}`);
+    }
+
+    const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : '';
+
+    const appointments = await all(`
+      SELECT a.*, s.name as service_name, s.price as base_price, u.name as client_name
+      FROM appointments a
+      JOIN services s ON a.service_id = s.id
+      JOIN users u ON a.user_id = u.id
+      ${whereSql}
+      ORDER BY a.appointment_date DESC, a.start_time ASC
+    `, params);
+
+    const kpisRow = await get(`
+      SELECT
+        COUNT(*)::int as total,
+        COUNT(*) FILTER (WHERE a.status = 'pendiente')::int as pendientes,
+        COUNT(*) FILTER (WHERE a.status = 'confirmada')::int as confirmadas,
+        COUNT(*) FILTER (WHERE a.status = 'completada')::int as completadas,
+        COUNT(*) FILTER (WHERE a.status = 'cancelada')::int as canceladas,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada' THEN COALESCE(a.expected_amount, s.price) ELSE 0 END), 0)::float as planteado,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada' AND COALESCE(a.payment_status,'pendiente') = 'pagado'
+          THEN COALESCE(a.actual_amount, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0)) ELSE 0 END), 0)::float as recaudado,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada' AND COALESCE(a.payment_status,'pendiente') != 'pagado'
+          THEN COALESCE(a.actual_amount, COALESCE(a.expected_amount, s.price) - COALESCE(a.discount_amount,0)) ELSE 0 END), 0)::float as por_cobrar,
+        COALESCE(SUM(CASE WHEN a.status != 'cancelada' THEN COALESCE(a.discount_amount,0) ELSE 0 END), 0)::float as descuentos
+      FROM appointments a
+      JOIN services s ON a.service_id = s.id
+      ${whereSql}
+    `, params);
+
+    res.json({ kpis: kpisRow, appointments });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ================= ICS CALENDAR =================
 app.get('/api/appointments/:id/ics', async (req, res) => {
   const appt = await get(`
     SELECT a.id, a.appointment_date, a.start_time, a.notes,
@@ -311,6 +434,7 @@ END:VCALENDAR`;
   res.send(icsContent);
 });
 
+// ================= PAGOS =================
 app.post('/api/appointments/:id/pay', async (req, res) => {
   const { imageBase64 } = req.body;
   try {
@@ -320,8 +444,10 @@ app.post('/api/appointments/:id/pay', async (req, res) => {
     );
     const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
     await sendPush(adminSubs, {
-      title: '💰 Comprobante recibido',
-      body: 'Una clienta subió un comprobante de pago para revisión.'
+      title: '💰 Comprobante recibido — EM NAILS',
+      body: 'Una clienta subió un comprobante de pago para revisión.',
+      urgent: true,
+      url: '/admin.html'
     });
     res.json({ success: true });
   } catch (e) {
@@ -337,9 +463,37 @@ app.post('/api/appointments/:id/cash', async (req, res) => {
   const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
   await sendPush(adminSubs, {
     title: '💵 Pago en efectivo anunciado',
-    body: 'Una clienta indicó que pagará en efectivo en el salón.'
+    body: 'Una clienta indicó que pagará en efectivo en el salón.',
+    urgent: true,
+    url: '/admin.html'
   });
   res.json({ success: true });
+});
+
+// ================= PUSH ADMIN / COBROS =================
+app.get('/api/push/admin-status', async (req, res) => {
+  const subs = await all('SELECT id, endpoint FROM push_subscriptions WHERE user_id IS NULL');
+  res.json({ count: subs.length, subscriptions: subs.map(s => s.id) });
+});
+
+app.post('/api/push/test', async (req, res) => {
+  try {
+    const adminSubs = await all('SELECT * FROM push_subscriptions WHERE user_id IS NULL');
+    if (!adminSubs.length) {
+      return res.status(400).json({
+        error: 'No hay suscripciones de administrador guardadas. Pulsa primero "Activar notificaciones".'
+      });
+    }
+    const result = await sendPush(adminSubs, {
+      title: '🔔 Prueba de notificación — EM NAILS',
+      body: 'Si ves este mensaje, las notificaciones push del administrador están funcionando correctamente.',
+      urgent: true,
+      url: '/admin.html'
+    });
+    res.json({ success: true, ...result, subscriptions: adminSubs.length });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.post('/api/admin/charge-all', async (req, res) => {
@@ -352,16 +506,17 @@ app.post('/api/admin/charge-all', async (req, res) => {
     if (!debtors.length) {
       return res.json({ success: true, message: 'No hay deudores pendientes.' });
     }
-    const userIds = debtors.map((d) => d.user_id);
+    const userIds = debtors.map(d => d.user_id);
     const subs = await all(
       'SELECT * FROM push_subscriptions WHERE user_id = ANY($1::int[])',
       [userIds]
     );
-    const sent = await sendPush(subs, {
+    const result = await sendPush(subs, {
       title: 'EM NAILS — Recordatorio de pago',
-      body: 'Hola. Te recordamos que tienes un saldo pendiente por tu servicio en EM NAILS. Para seguir ofreciéndote una atención impecable, te invitamos a ponerte al día. Gracias.'
+      body: 'Hola. Te recordamos que tienes un saldo pendiente por tu servicio en EM NAILS. Para seguir ofreciéndote una atención impecable, te invitamos a ponerte al día. Gracias.',
+      url: '/'
     });
-    res.json({ success: true, message: `Recordatorio enviado a ${sent} dispositivo(s).` });
+    res.json({ success: true, message: `Recordatorio enviado a ${result.sent} dispositivo(s).` });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
