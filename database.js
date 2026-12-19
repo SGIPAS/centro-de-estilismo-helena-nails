@@ -58,6 +58,9 @@ async function initDB() {
     )
   `);
 
+  // Imagen referencial del servicio (URL pública)
+  await pool.query(`ALTER TABLE services ADD COLUMN IF NOT EXISTS image_url TEXT`);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS appointments (
       id SERIAL PRIMARY KEY,
@@ -81,9 +84,7 @@ async function initDB() {
     )
   `);
 
-  await pool.query(`
-    ALTER TABLE push_subscriptions ALTER COLUMN user_id DROP NOT NULL
-  `);
+  await pool.query(`ALTER TABLE push_subscriptions ALTER COLUMN user_id DROP NOT NULL`);
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS settings (
