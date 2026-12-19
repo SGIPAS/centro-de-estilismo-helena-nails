@@ -146,33 +146,156 @@ document.getElementById('settings-form').addEventListener('submit', async (e) =>
   alert('Horario guardado');
 });
 
+// ================= SERVICIOS + IMAGEN =================
 async function loadServicesAdmin() {
   const res = await fetch('/api/services');
   const services = await res.json();
   const container = document.getElementById('services-admin');
+
+  if (!services.length) {
+    container.innerHTML = '<p style="color:var(--muted);">Aún no hay servicios.</p>';
+    return;
+  }
+
   container.innerHTML = services.map(s => `
     <div class="product-row">
-      <span>${s.name} · $${Number(s.price).toFixed(2)} · ${s.duration_minutes} min · ${s.category || ''}</span>
-      <button onclick="deleteService(${s.id})" style="background:#8f2f2a;color:#fff;border-color:#c96b62;">Eliminar</button>
+      <div style="display:flex; align-items:center; gap:.8rem; min-width:0;">
+        ${s.image_url
+          ? `<img src="${s.image_url}" alt="${s.name}" class="service-thumb">`
+          : `<div class="service-thumb service-thumb-empty">EM</div>`}
+        <span>${s.name} · $${Number(s.price).toFixed(2)} · ${s.duration_minutes} min · ${s.category || ''}</span>
+      </div>
+      <div style="display:flex; gap:.4rem; flex-wrap:wrap;">
+        <button class="btn-ghost" onclick="changeServiceImage(${s.id})">🖼️ Imagen</button>
+        <button onclick="deleteService(${s.id})" style="background:#8f2f2a;color:#fff;border-color:#c96b62;">Eliminar</button>
+      </div>
     </div>
   `).join('');
 }
 
+function uploadServiceImage(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = async function (e) {
+      try {
+        const res = await fetch('/api/services/upload-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageBase64: e.target.result })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.url) {
+          alert(data.error || 'No se pudo subir la imagen.');
+          resolve(null);
+          return;
+        }
+        resolve(data.url);
+      } catch (err) {
+        alert('Error de conexión al subir la imagen.');
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+document.getElementById('s-image-file').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  const box = document.getElementById('s-image-preview');
+  if (!f) { box.innerHTML = ''; return; }
+  const url = URL.createObjectURL(f);
+  box.innerHTML = `<img src="${url}" alt="preview" style="max-width:180px; border:1px solid var(--gold-line); border-radius:8px;">`;
+});
+
+document.getElementById('s-image-url').addEventListener('input', (e) => {
+  const v = e.target.value.trim();
+  const box = document.getElementById('s-image-preview');
+  if (!v) { box.innerHTML = ''; return; }
+  box.innerHTML = `<img src="${v}" alt="preview" style="max-width:180px; border:1px solid var(--gold-line); border-radius:8px;" onerror="this.style.opacity=.25">`;
+});
+
+function clearServicePreview() {
+  const box = document.getElementById('s-image-preview');
+  if (box) box.innerHTML = '';
+}
+
 document.getElementById('service-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const name = document.getElementById('s-name').value;
+  const name = document.getElementById('s-name').value.trim();
   const price = parseFloat(document.getElementById('s-price').value);
   const duration_minutes = parseInt(document.getElementById('s-duration').value);
   const category = document.getElementById('s-category').value;
+  const fileInput = document.getElementById('s-image-file');
+  const urlInput = document.getElementById('s-image-url');
+
+  let image_url = (urlInput.value || '').trim() || null;
+
+  if (fileInput.files && fileInput.files.length) {
+    const file = fileInput.files[0];
+    if (file.size > 4000000) return alert('La imagen es muy grande. Usa una menor a 4MB');
+    const uploaded = await uploadServiceImage(file);
+    if (!uploaded) {
+      const proceed = confirm('No se pudo subir la imagen. ¿Guardar el servicio sin imagen?');
+      if (!proceed) return;
+      image_url = null;
+    } else {
+      image_url = uploaded;
+    }
+  }
 
   await fetch('/api/services', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, price, duration_minutes, category })
+    body: JSON.stringify({ name, price, duration_minutes, category, image_url })
   });
+
   document.getElementById('service-form').reset();
+  clearServicePreview();
   loadServicesAdmin();
 });
+
+async function changeServiceImage(id) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = async () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    if (f.size > 4000000) return alert('La imagen es muy grande. Usa una menor a 4MB');
+
+    const url = await uploadServiceImage(f);
+
+    if (!url) {
+      const manual = prompt('No se pudo subir. Pega la URL pública de la imagen (o deja vacío para quitar la imagen):');
+      if (manual === null) return;
+      const res = await fetch(`/api/services/${id}/image`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_url: manual.trim() || null })
+      });
+      if (res.ok) {
+        alert('Imagen actualizada.');
+        loadServicesAdmin();
+      }
+      return;
+    }
+
+    const res = await fetch(`/api/services/${id}/image`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image_url: url })
+    });
+
+    if (res.ok) {
+      alert('Imagen actualizada.');
+      loadServicesAdmin();
+    } else {
+      alert('No se pudo guardar la imagen en el servicio.');
+    }
+  };
+  input.click();
+}
 
 async function deleteService(id) {
   if (!confirm('¿Eliminar este servicio?')) return;
@@ -402,68 +525,4 @@ async function verifyPayment() {
   if (data.payment_status === 'pagado') {
     alert('Pago total confirmado. La cita quedó completada y la clienta fue notificada.');
   } else {
-    alert(`Abono registrado. Saldo pendiente: ${fmtMoney(data.balance_due)}. La clienta fue notificada.`);
-  }
-
-  closeFinanceModal();
-  loadDashboard();
-}
-
-async function saveFinance() {
-  const id = document.getElementById('fin-id').value;
-  const payload = {
-    expected_amount: parseFloat(document.getElementById('fin-expected').value) || 0,
-    discount_amount: parseFloat(document.getElementById('fin-discount').value) || 0,
-    actual_amount: parseFloat(document.getElementById('fin-actual').value),
-    payment_method: document.getElementById('fin-method').value,
-    payment_status: document.getElementById('fin-payment-status').value,
-    admin_notes: document.getElementById('fin-notes').value,
-    payment_reference: document.getElementById('fin-reference').value.trim()
-  };
-  if (isNaN(payload.actual_amount)) delete payload.actual_amount;
-
-  const res = await fetch(`/api/appointments/${id}/status`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-
-  if (!res.ok) {
-    const d = await res.json().catch(() => ({}));
-    return alert(d.error || 'Error guardando ajuste');
-  }
-
-  closeFinanceModal();
-  loadDashboard();
-}
-
-function handleDeepLink() {
-  const params = new URLSearchParams(window.location.search);
-  const id = params.get('appointment');
-  if (!id) return;
-
-  const a = currentDashboard.find(x => Number(x.id) === Number(id));
-  if (a) {
-    switchTab('citas');
-    openFinanceModal(Number(id));
-    window.history.replaceState({}, '', '/admin.html');
-  }
-}
-
-async function chargeAll() {
-  if (!confirm('¿Enviar notificación push a TODAS las clientas con deudas pendientes?')) return;
-  const res = await fetch('/api/admin/charge-all', { method: 'POST' });
-  const data = await res.json();
-  alert(data.message || 'Cobros enviados');
-}
-
-function urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
+    alert(`
